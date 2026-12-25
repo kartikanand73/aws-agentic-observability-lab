@@ -3,6 +3,7 @@
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 REGION = "us-east-1"
@@ -25,6 +26,37 @@ class EnvConfig:
     batch_size: int = 10
     max_concurrency: int = 5
 
+    # Phase 2: dispatcher
+    schedule_minutes: int = 5
+    dispatcher_timeout_seconds: int = 60
+    dispatch_lease_seconds: int = 120
+    queued_lease_seconds: int = 3600
+    max_recovery_attempts: int = 3
+    max_jobs_per_run: int = 200
+
+    # Phase 2: processing worker
+    worker_timeout_seconds: int = 20
+    processing_lease_seconds: int = 45
+    processing_batch_size: int = 5
+    claim_review_threshold: Decimal = Decimal("5000.00")
+
+    def __post_init__(self) -> None:
+        """Recovery is only safe if a lease outlives the work it protects."""
+        if self.dispatch_lease_seconds <= self.dispatcher_timeout_seconds:
+            raise ValueError("dispatch lease must outlast the dispatcher timeout")
+        if self.processing_lease_seconds <= self.worker_timeout_seconds:
+            raise ValueError("processing lease must outlast the worker timeout")
+        if self.processing_visibility_seconds <= self.processing_lease_seconds:
+            raise ValueError("a redelivered message must find the previous lease expired")
+        if self.queued_lease_seconds <= (
+            self.processing_visibility_seconds * self.max_receive_count
+        ):
+            raise ValueError("queued lease must outlast every SQS retry")
+
+    @property
+    def processing_visibility_seconds(self) -> int:
+        return self.worker_timeout_seconds * 6
+
     @property
     def prefix(self) -> str:
         return f"ai-obs-{self.env_name}"
@@ -44,4 +76,12 @@ def load_config(get_context: Callable[[str], Any]) -> EnvConfig:
         raise ValueError(
             f"log_retention_days must be one of {sorted(ALLOWED_RETENTION_DAYS)}, got {retention}"
         )
-    return EnvConfig(env_name=env_name, log_retention_days=retention)
+    try:
+        threshold = Decimal(str(get_context("claim_review_threshold") or "5000.00"))
+    except InvalidOperation:
+        raise ValueError("claim_review_threshold must be a number") from None
+    if not threshold.is_finite() or threshold < 0:
+        raise ValueError("claim_review_threshold must be zero or more")
+    return EnvConfig(
+        env_name=env_name, log_retention_days=retention, claim_review_threshold=threshold
+    )

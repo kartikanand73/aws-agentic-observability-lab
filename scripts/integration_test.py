@@ -90,9 +90,7 @@ def main() -> None:
     check("ten uploads create ten jobs", True)
     check(
         "seven valid claims ingested, three invalid rejected",
-        all(
-            j["status"] == ("REJECTED" if "invalid" in n else "INGESTED") for n, j in found.items()
-        ),
+        all((j["status"] == "REJECTED") == ("invalid" in n) for n, j in found.items()),
     )
 
     # 2. Replaying the same object event creates nothing
@@ -120,7 +118,13 @@ def main() -> None:
         return sum(e["message"] == "duplicate_event" for e in log_events(job_id)) >= 2
 
     check("two replayed events logged as duplicates", poll(duplicates, 120, 5))
-    check("replays left the original job unchanged", job(job_id) == before)
+    # The Phase 2 scheduler may move the job on meanwhile, so compare what ingestion wrote.
+    ingested = ("created_at", "event_id", "sqs_message_id", "trace_id", "content_sha256")
+    after = job(job_id)
+    check(
+        "replays left the original job unchanged",
+        before is not None and after is not None and all(before[k] == after[k] for k in ingested),
+    )
 
     # 3. One correlation ID across logs, DynamoDB and X-Ray
     messages = {e["message"] for e in log_events(job_id)}

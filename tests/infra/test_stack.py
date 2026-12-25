@@ -24,8 +24,13 @@ def template():
     return build()
 
 
-def resources(template, type_):
-    return [r["Properties"] for r in template.find_resources(type_).values()]
+def resources(template, type_, phase=None):
+    """Phase 2 resources live under the `Processing` construct, so their IDs start with it."""
+    return [
+        r["Properties"]
+        for logical_id, r in template.find_resources(type_).items()
+        if phase is None or logical_id.startswith("Processing") == (phase == 2)
+    ]
 
 
 def test_exact_resource_inventory(template):
@@ -36,15 +41,16 @@ def test_exact_resource_inventory(template):
     assert counts == {
         "AWS::S3::Bucket": 1,
         "AWS::S3::BucketPolicy": 1,
-        "AWS::SQS::Queue": 3,
-        "AWS::SQS::QueuePolicy": 3,
+        "AWS::SQS::Queue": 5,
+        "AWS::SQS::QueuePolicy": 5,
         "AWS::DynamoDB::Table": 1,
-        "AWS::Logs::LogGroup": 1,
-        "AWS::IAM::Role": 1,
-        "AWS::IAM::Policy": 1,
-        "AWS::Lambda::Function": 1,
-        "AWS::Lambda::EventSourceMapping": 1,
+        "AWS::Logs::LogGroup": 3,
+        "AWS::IAM::Role": 4,
+        "AWS::IAM::Policy": 4,
+        "AWS::Lambda::Function": 3,
+        "AWS::Lambda::EventSourceMapping": 2,
         "AWS::Events::Rule": 1,
+        "AWS::Scheduler::Schedule": 1,
     }
 
 
@@ -100,7 +106,7 @@ def test_only_eventbridge_is_granted_send(template):
 
 
 def test_queue_retry_settings(template):
-    [mapping] = resources(template, "AWS::Lambda::EventSourceMapping")
+    [mapping] = resources(template, "AWS::Lambda::EventSourceMapping", phase=1)
     assert mapping["FunctionResponseTypes"] == ["ReportBatchItemFailures"]
     template.has_resource_properties(
         "AWS::SQS::Queue",
@@ -115,9 +121,9 @@ def test_queue_retry_settings(template):
 
 
 def test_role_has_exactly_the_reviewed_permissions(template):
-    [role] = resources(template, "AWS::IAM::Role")
+    [role] = resources(template, "AWS::IAM::Role", phase=1)
     assert "ManagedPolicyArns" not in role
-    [policy] = resources(template, "AWS::IAM::Policy")
+    [policy] = resources(template, "AWS::IAM::Policy", phase=1)
     granted, wildcard = set(), set()
     for statement in policy["PolicyDocument"]["Statement"]:
         actions = statement["Action"]
@@ -140,17 +146,25 @@ def test_role_has_exactly_the_reviewed_permissions(template):
 
 
 def test_function_runtime_and_tracing(template):
-    [function] = resources(template, "AWS::Lambda::Function")
+    [function] = resources(template, "AWS::Lambda::Function", phase=1)
     assert function["Runtime"] == "python3.12"
     assert function["TracingConfig"] == {"Mode": "Active"}
 
 
 def test_log_retention_is_configurable():
-    [group] = resources(build(log_retention_days=30), "AWS::Logs::LogGroup")
-    assert group["RetentionInDays"] == 30
+    groups = resources(build(log_retention_days=30), "AWS::Logs::LogGroup")
+    assert [group["RetentionInDays"] for group in groups] == [30, 30, 30]
 
 
-@pytest.mark.parametrize("bad", [{"log_retention_days": 13}, {"env": "Prod_1"}])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"log_retention_days": 13},
+        {"env": "Prod_1"},
+        {"claim_review_threshold": "lots"},
+        {"claim_review_threshold": "-1"},
+    ],
+)
 def test_bad_configuration_is_refused(bad):
     with pytest.raises(ValueError):
         load_config(bad.get)

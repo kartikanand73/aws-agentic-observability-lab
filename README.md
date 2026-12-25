@@ -1,21 +1,26 @@
 # aws-agentic-observability-lab
 
-Phase 1: a small, event-driven claim ingestion pipeline in which every claim can be followed by one
-correlation ID through logs, traces and the database. All claims are synthetic.
+A small, event-driven claims pipeline in which every claim can be followed by one correlation ID
+through three functions, their logs and traces, and the database. All claims are synthetic.
+
+- **Phase 1:** upload, validate and record each claim once.
+- **Phase 2:** every five minutes, dispatch waiting jobs to a worker that analyzes each claim and
+  commits exactly one result, recovering from crashes along the way.
 
 ```mermaid
 flowchart LR
-  S3[(S3)] -->|Object Created| EB[EventBridge] --> Q[SQS] --> L[Lambda] --> DB[(DynamoDB)]
-  Q -.-> D[Ingestion DLQ]
-  EB -.-> E[Events DLQ]
+  S3[(S3)] --> EB[EventBridge] --> Q1[SQS] --> L1[Ingestion] --> DB[(DynamoDB)]
+  SCH[Scheduler<br/>5 min] --> L2[Dispatcher] --> Q2[SQS] --> L3[Worker] --> DB
+  DB --> L2
 ```
 
-- [Architecture, outcomes and permissions](docs/architecture.md)
+- [Architecture, lifecycle, failure handling and permissions](docs/architecture.md)
 - [Decisions](docs/decisions.md)
-- [Tracing limits](docs/tracing.md)
+- [Tracing and correlation](docs/tracing.md)
 - [Logs Insights queries](docs/logs-insights.md)
+- [Phase 2 test evidence, limits and practices](docs/phase-2-evidence.md)
 
-AgentCore, scheduled processing and later phases are not implemented.
+AgentCore, dashboards and alarms are not implemented.
 
 ## Prerequisites
 
@@ -55,15 +60,21 @@ and region.
 | `--log-retention-days` | `14` | Any value CloudWatch accepts, up to 365 |
 | `--profile` | none | AWS profile |
 
+The review threshold is `claim_review_threshold` in `cdk.json` (default `5000.00`).
+
 Security checks (cdk-nag) run on every synth. A new finding stops the deployment.
 
-## Integration test
+## Integration tests
 
 ```sh
 uv run python -m scripts.integration_test
+uv run python -m scripts.integration_test_phase2
 ```
 
-This uploads the 10 claims, replays events, checks access controls and waits about 8 minutes for a
+The first covers ingestion; the second waits for the real schedule and takes about 15 minutes. It
+also writes four synthetic jobs to the table to stage a crash, a race and a permanent failure.
+
+The first uploads the 10 claims, replays events, checks access controls and waits about 8 minutes for a
 malformed message to reach the DLQ. Add `--skip-dlq` to skip that wait.
 
 ## Try one claim
@@ -74,7 +85,7 @@ aws dynamodb scan --table-name ai-obs-dev-jobs --region us-east-1
 ```
 
 Take `correlation_id` from the result and use it in the
-[follow one claim](docs/logs-insights.md) query.
+[trace one claim](docs/logs-insights.md) query. The job reaches `COMPLETED` within about five minutes.
 
 ## Dead-lettered messages
 
@@ -84,7 +95,15 @@ Find the cause first by searching the logs for the message's `sqs_message_id`. T
 - **Events DLQ:** check the message attributes `ERROR_CODE` and `ERROR_MESSAGE`; these events never
   reached the ingestion queue.
 
-Redriving is safe because processing is idempotent. No alarms are configured in Phase 1.
+- **Processing DLQ:** the job is normally already `FAILED`, with a `failure_code`. That state is
+  final, so a redriven message is dropped as a duplicate. To run the claim again, upload it again.
+
+Redriving is safe because processing is idempotent. No alarms are configured yet.
+
+## Pause processing
+
+Disable the schedule `ai-obs-dev-dispatch` in the EventBridge Scheduler console. Uploads are still
+ingested and wait as `INGESTED`.
 
 ## Teardown
 
@@ -100,9 +119,11 @@ table, queues and logs. The shared CDK bootstrap stack (`CDKToolkit`) is left in
 ```text
 app.py, infra/      CDK app, configuration, stack
 src/ingestion/      Lambda handler, service, repository
-src/shared/         logging, tracing, correlation, schemas
+src/dispatcher/     scheduled dispatcher
+src/processing/     worker and the ClaimAnalyzer interface
+src/shared/         logging, tracing, correlation, schemas, lifecycle, job store
 data/claims/        10 synthetic claims (7 valid, 3 invalid)
 tests/              unit and infrastructure tests
-scripts/            deploy, integration test, teardown
+scripts/            deploy, integration tests, teardown
 docs/               design documents
 ```

@@ -4,18 +4,13 @@ import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import StrEnum
 from typing import Any
 
 from pydantic import ValidationError
 
 from ingestion.repository import JobRepository
+from shared.lifecycle import JobStatus
 from shared.models import Claim, S3ObjectCreatedEvent, safe_errors
-
-
-class JobStatus(StrEnum):
-    INGESTED = "INGESTED"
-    REJECTED = "REJECTED"
 
 
 @dataclass(frozen=True)

@@ -17,8 +17,8 @@ def main() -> None:
     values = outputs(session, args.env)
 
     print("This permanently deletes:")
-    for key in ("BucketName", "TableName", "QueueUrl", "DlqUrl", "EventsDlqUrl", "LogGroupName"):
-        print(f"  {values[key]}")
+    for key, value in values.items():
+        print(f"  {key}: {value}")
     if (args.confirm or input(f"Type {name} to continue: ")) != name:
         sys.exit("Cancelled: nothing was deleted")
 

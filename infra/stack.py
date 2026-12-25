@@ -1,6 +1,8 @@
-"""S3 -> EventBridge -> SQS -> Lambda -> DynamoDB."""
+"""Phase 1: S3 -> EventBridge -> SQS -> ingestion Lambda -> DynamoDB.
 
-from pathlib import Path
+Phase 2 (infra/processing.py) adds the scheduled dispatcher and the processing worker.
+"""
+
 from typing import Any
 
 import aws_cdk as cdk
@@ -15,8 +17,8 @@ from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
 from infra.config import POWERTOOLS_LAYER_ARN, EnvConfig
-
-SRC_DIR = str(Path(__file__).resolve().parent.parent / "src")
+from infra.functions import function_log_group, python_function
+from infra.processing import INDEX_ATTRIBUTES, STATUS_INDEX, ProcessingPipeline
 
 
 class IngestionStack(cdk.Stack):
@@ -29,12 +31,11 @@ class IngestionStack(cdk.Stack):
         bucket = self._bucket()
         queue, dlq, events_dlq = self._queues()
         table = self._table()
-        log_group = logs.LogGroup(
-            self,
-            "IngestionLogs",
-            log_group_name=f"/aws/lambda/{config.prefix}-ingestion",
-            retention=logs.RetentionDays(_retention_name(config.log_retention_days)),
-            removal_policy=cdk.RemovalPolicy.DESTROY,
+        self.powertools_layer = lambda_.LayerVersion.from_layer_version_arn(
+            self, "PowertoolsLayer", POWERTOOLS_LAYER_ARN
+        )
+        log_group = function_log_group(
+            self, "IngestionLogs", f"{config.prefix}-ingestion", config.log_retention_days
         )
         role = self._role(bucket, queue, table, log_group)
         function = self._function(role, table, log_group)
@@ -50,6 +51,14 @@ class IngestionStack(cdk.Stack):
         )
         rule = self._rule(bucket, queue, events_dlq)
         self._acknowledge_findings(bucket, events_dlq, role, function)
+        processing = ProcessingPipeline(
+            self,
+            "Processing",
+            config=config,
+            bucket=bucket,
+            table=table,
+            layer=self.powertools_layer,
+        )
 
         for name, value in {
             "BucketName": bucket.bucket_name,
@@ -60,6 +69,7 @@ class IngestionStack(cdk.Stack):
             "FunctionName": function.function_name,
             "LogGroupName": log_group.log_group_name,
             "RuleName": rule.rule_name,
+            **processing.outputs,
         }.items():
             cdk.CfnOutput(self, name, value=value)
 
@@ -116,7 +126,7 @@ class IngestionStack(cdk.Stack):
         return queue, dlq, events_dlq
 
     def _table(self) -> dynamodb.Table:
-        return dynamodb.Table(
+        table = dynamodb.Table(
             self,
             "JobsTable",
             table_name=f"{self.config.prefix}-jobs",
@@ -129,6 +139,15 @@ class IngestionStack(cdk.Stack):
             ),
             removal_policy=cdk.RemovalPolicy.DESTROY,
         )
+        table.add_global_secondary_index(
+            index_name=STATUS_INDEX,
+            partition_key=dynamodb.Attribute(name="status", type=dynamodb.AttributeType.STRING),
+            # Every Phase 1 job already has created_at, so no backfill is needed.
+            sort_key=dynamodb.Attribute(name="created_at", type=dynamodb.AttributeType.STRING),
+            projection_type=dynamodb.ProjectionType.INCLUDE,
+            non_key_attributes=INDEX_ATTRIBUTES,
+        )
+        return table
 
     def _role(
         self, bucket: s3.Bucket, queue: sqs.Queue, table: dynamodb.Table, log_group: logs.LogGroup
@@ -162,37 +181,20 @@ class IngestionStack(cdk.Stack):
     def _function(
         self, role: iam.Role, table: dynamodb.Table, log_group: logs.LogGroup
     ) -> lambda_.Function:
-        return lambda_.Function(
+        return python_function(
             self,
             "IngestionFunction",
-            function_name=f"{self.config.prefix}-ingestion",
+            name=f"{self.config.prefix}-ingestion",
             description="Validates claim files and records one job per S3 object version",
-            runtime=lambda_.Runtime.PYTHON_3_12,
-            architecture=lambda_.Architecture.ARM_64,
             handler="ingestion.handler.handler",
-            code=lambda_.Code.from_asset(SRC_DIR, exclude=["**/__pycache__", "**/*.pyc"]),
-            layers=[
-                lambda_.LayerVersion.from_layer_version_arn(
-                    self, "PowertoolsLayer", POWERTOOLS_LAYER_ARN
-                )
-            ],
             role=role,
             log_group=log_group,
-            logging_format=lambda_.LoggingFormat.JSON,
-            application_log_level_v2=lambda_.ApplicationLogLevel.INFO,
-            system_log_level_v2=lambda_.SystemLogLevel.INFO,
-            tracing=lambda_.Tracing.ACTIVE,
-            timeout=cdk.Duration.seconds(self.config.function_timeout_seconds),
-            memory_size=512,
+            layer=self.powertools_layer,
+            timeout_seconds=self.config.function_timeout_seconds,
             environment={
                 "TABLE_NAME": table.table_name,
                 "ENVIRONMENT": self.config.env_name,
                 "MAX_OBJECT_BYTES": str(self.config.max_object_bytes),
-                "POWERTOOLS_SERVICE_NAME": f"{self.config.prefix}-ingestion",
-                # Payloads and responses must never reach X-Ray or the logs.
-                "POWERTOOLS_TRACER_CAPTURE_RESPONSE": "false",
-                "POWERTOOLS_TRACER_CAPTURE_ERROR": "false",
-                "POWERTOOLS_LOGGER_LOG_EVENT": "false",
             },
         )
 
@@ -231,12 +233,3 @@ class IngestionStack(cdk.Stack):
             cdk.Validations.of(construct).acknowledge(
                 cdk.Acknowledgment(id=f"AwsSolutions::AwsSolutions-{rule}", reason=reason)
             )
-
-
-def _retention_name(days: int) -> str:
-    names = {
-        1: "ONE_DAY", 3: "THREE_DAYS", 5: "FIVE_DAYS", 7: "ONE_WEEK", 14: "TWO_WEEKS",
-        30: "ONE_MONTH", 60: "TWO_MONTHS", 90: "THREE_MONTHS", 120: "FOUR_MONTHS",
-        150: "FIVE_MONTHS", 180: "SIX_MONTHS", 365: "ONE_YEAR",
-    }  # fmt: skip
-    return names[days]

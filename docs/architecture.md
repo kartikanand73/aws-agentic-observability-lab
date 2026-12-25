@@ -1,20 +1,89 @@
 # Architecture
 
 ```mermaid
-flowchart LR
-  U[Uploader] -->|PutObject| S3[(S3 claims bucket<br/>versioned, private)]
-  S3 -->|Object Created| EB[EventBridge rule<br/>claims/incoming/*.json]
-  EB --> Q[SQS ingestion queue]
-  EB -.->|delivery failure| TD[Events DLQ]
-  Q -->|batch up to 10| L[Lambda ingestion]
-  Q -.->|5 failed receives| D[Ingestion DLQ]
-  L -->|GetObjectVersion| S3
-  L -->|conditional PutItem| DB[(DynamoDB jobs)]
-  L --> CW[CloudWatch Logs]
-  L --> X[X-Ray]
+flowchart TB
+  subgraph P1[Phase 1: ingestion]
+    direction LR
+    U[Uploader] -->|PutObject| S3[(S3 claims bucket<br/>versioned, private)]
+    S3 -->|Object Created| EB[EventBridge rule]
+    EB --> Q[SQS ingestion queue]
+    EB -.->|delivery failure| TD[Events DLQ]
+    Q --> L[Ingestion Lambda]
+    Q -.->|5 failed receives| D[Ingestion DLQ]
+  end
+  subgraph P2[Phase 2: scheduled processing]
+    direction LR
+    SCH[EventBridge Scheduler<br/>every 5 minutes] --> DISP[Dispatcher Lambda]
+    DISP -->|SendMessage| PQ[SQS processing queue]
+    PQ --> W[Processing worker Lambda]
+    PQ -.->|5 failed receives| PD[Processing DLQ]
+  end
+  DB[(DynamoDB jobs<br/>+ status index)]
+  L -->|conditional PutItem| DB
+  DB -->|Query status index| DISP
+  DISP -->|conditional UpdateItem| DB
+  W -->|conditional UpdateItem| DB
+  S3 -->|GetObjectVersion| W
 ```
 
-## Outcomes
+All three functions write JSON logs to CloudWatch and traces to X-Ray.
+
+## Job lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> INGESTED
+  [*] --> REJECTED
+  INGESTED --> DISPATCHING: dispatcher claims
+  DISPATCHING --> QUEUED: publish confirmed
+  DISPATCHING --> INGESTED: publish refused
+  DISPATCHING --> PROCESSING: worker is faster than the confirmation
+  DISPATCHING --> DISPATCHING: lease expired
+  QUEUED --> PROCESSING: worker claims
+  QUEUED --> DISPATCHING: message lost, lease expired
+  QUEUED --> FAILED: recovered too often
+  PROCESSING --> COMPLETED: result committed
+  PROCESSING --> QUEUED: retryable error
+  PROCESSING --> PROCESSING: lease expired, taken over
+  PROCESSING --> DISPATCHING: lease expired, sent again
+  PROCESSING --> FAILED: permanent error or retries used up
+  REJECTED --> [*]
+  COMPLETED --> [*]
+  FAILED --> [*]
+```
+
+`src/shared/lifecycle.py` lists these transitions, and code that asks for any other one raises an
+error. `src/shared/job_store.py` makes each change with a single conditional `UpdateItem`.
+
+**Leases.** Every claim writes a new random `lease_token` and an expiry time. Only the token holder
+may finish its step. Anyone may take the job once the lease has expired.
+
+| State | Lease | Why that long |
+|---|---|---|
+| `DISPATCHING` | 2 min | Outlasts the dispatcher's 60 s timeout |
+| `QUEUED` | 60 min | Outlasts all five SQS deliveries (10 min) |
+| `PROCESSING` | 45 s | Outlasts the worker's 20 s timeout, and expires before SQS redelivers at 120 s |
+
+`infra/config.py` refuses settings that break these rules.
+
+## What happens when something fails
+
+| Failure | Result |
+|---|---|
+| Dispatcher crashes after claiming | Lease expires; a later run claims it again |
+| SQS refuses the message | Job returns to `INGESTED` for the next run |
+| SQS times out, so the outcome is unknown | Claim is kept: the worker processes the message if it arrived, or the lease expires |
+| Published, but the confirmation write fails | Job stays `DISPATCHING`, which the worker accepts |
+| Worker finishes before the confirmation | The confirmation's condition fails and changes nothing |
+| Same message delivered twice | The claim is refused and the message dropped |
+| Two workers at once | One claim succeeds |
+| Worker times out | Lease expires; SQS redelivery or the dispatcher recovers the job |
+| Slow worker finishes after losing its lease | Its result is discarded |
+| Retryable error on the fifth delivery | Job is `FAILED` and the message goes to the DLQ |
+| Stored hash doesn't match, or claim no longer valid | Job is `FAILED` at once |
+| Lost message or worker crash, three recoveries used | Job is `FAILED` |
+
+## Ingestion outcomes
 
 | Case | Job record | SQS message |
 |---|---|---|
@@ -24,34 +93,42 @@ flowchart LR
 | Malformed event envelope | None | Retried, then ingestion DLQ |
 | S3 or DynamoDB error, or missing object | None | Retried, then ingestion DLQ |
 
-Only the failed messages in a batch are retried. If the function times out, the whole batch is
-retried, and the conditional write makes that safe.
-
 ## Correlation ID
 
-`UUIDv5(namespace, ["s3", bucket, key, version_id])`, computed in `src/shared/correlation.py`.
-It appears in every per-claim log line, in DynamoDB (`correlation_id` and `job_id`) and as an
-X-Ray annotation. For a malformed event there is no object to identify, so it derives from the
-SQS message ID instead.
+`UUIDv5(namespace, ["s3", bucket, key, version_id])`, computed once at ingestion in
+`src/shared/correlation.py`. Later functions copy it from the job or message and never create one
+for a job. For a message too malformed to identify a job, it derives from the SQS message ID.
 
 ## Job record
 
-`job_id` (partition key), `correlation_id`, `status`, `environment`, `source_bucket`,
-`source_key`, `source_version_id`, `source_size_bytes`, `content_sha256`, `event_id`,
-`event_time`, `sqs_message_id`, `trace_id`, `created_at`; for valid claims also `claim_id`,
-`claim_type`, `schema_version`, `line_count`; for rejected claims `validation_errors`.
+| Written by | Attributes |
+|---|---|
+| Ingestion | `job_id` (key), `correlation_id`, `status`, `environment`, `source_*`, `content_sha256`, `event_id`, `event_time`, `sqs_message_id`, `trace_id` (the ingestion trace), `created_at`, and claim metadata or `validation_errors` |
+| Dispatcher | `dispatch_claimed_at`, `dispatch_trace_id`, `dispatch_attempts`, `queued_at`, `recovery_attempts` |
+| Worker | `processing_started_at`, `processing_trace_id`, `processing_message_id`, `processing_attempts`, `processing_result`, `completed_at` |
+| Any | `status_updated_at`, `lease_token`, `lease_expires_at`, `failure_code`, `failed_at` |
 
-The claim body, member ID and amounts are not stored.
+`processing_result` includes the **total charge amount**, which Phase 1 did not store. The claim
+body, member ID and provider are still never stored in the table.
+
+The index `status-created-at-index` (`status`, `created_at`) finds waiting jobs without a scan.
 
 ## Permissions
 
 | Principal | Actions | Resource |
 |---|---|---|
-| Lambda role | `s3:GetObjectVersion` | `<bucket>/claims/incoming/*` |
-| Lambda role | `dynamodb:PutItem` | Jobs table |
-| Lambda role | `sqs:ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` | Ingestion queue |
-| Lambda role | `logs:CreateLogStream`, `PutLogEvents` | This function's log group |
-| Lambda role | `xray:PutTraceSegments`, `PutTelemetryRecords` | `*` (no resource-level scoping) |
+| Ingestion role | `s3:GetObjectVersion` | `<bucket>/claims/incoming/*` |
+| | `dynamodb:PutItem` | Jobs table |
+| | `sqs:ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` | Ingestion queue |
+| Dispatcher role | `dynamodb:Query` | Status index only |
+| | `dynamodb:UpdateItem` | Jobs table |
+| | `sqs:SendMessage` | Processing queue |
+| Worker role | `s3:GetObjectVersion` | `<bucket>/claims/incoming/*` |
+| | `dynamodb:UpdateItem` | Jobs table |
+| | `sqs:ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` | Processing queue |
+| Scheduler role | `lambda:InvokeFunction` | Dispatcher only |
+| All three functions | `logs:CreateLogStream`, `PutLogEvents` | Their own log group |
+| | `xray:PutTraceSegments`, `PutTelemetryRecords` | `*` (no resource-level scoping) |
 | EventBridge | `sqs:SendMessage` | Ingestion queue and events DLQ, from this rule only |
 
-`tests/infra/test_stack.py` fails if the role gains any other action.
+Tests in `tests/infra` fail if any role gains another action.

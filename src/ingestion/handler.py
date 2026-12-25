@@ -55,10 +55,10 @@ def process_record(record: SQSRecord) -> None:
     except ValidationError as error:
         correlation_id = correlation_id_for_message(record.message_id)
         with (
-            log_context(logger, correlation_id=correlation_id, **message),
+            log_context(logger, correlation_id=correlation_id, **message) as emit,
             record_span("ingest_claim", correlation_id=correlation_id, outcome="MALFORMED"),
         ):
-            logger.error("malformed_event", errors=safe_errors(error))
+            emit("malformed_event", level="error", errors=safe_errors(error))
         # `from None` keeps the raw message body out of any traceback.
         raise MalformedEventError("invalid S3 event envelope") from None
 
@@ -74,11 +74,12 @@ def process_record(record: SQSRecord) -> None:
             source_key=source.object.key,
             source_version_id=source.object.version_id,
             event_id=event.id,
+            ingestion_trace_id=current_trace_id(),
             **message,
-        ),
+        ) as emit,
         record_span("ingest_claim", correlation_id=correlation_id, job_id=correlation_id),
     ):
-        logger.info("ingestion_started")
+        emit("ingestion_started")
         try:
             outcome = get_service().ingest(
                 event,
@@ -87,14 +88,24 @@ def process_record(record: SQSRecord) -> None:
                 trace_id=current_trace_id(),
             )
         except Exception:
-            logger.exception("ingestion_failed")
+            emit("ingestion_failed", level="exception")
             raise
         if not outcome.created:
-            logger.info("duplicate_event")
+            emit("duplicate_event")
         elif outcome.errors:
-            logger.warning("claim_rejected", status=outcome.status.value, errors=outcome.errors)
+            emit(
+                "claim_rejected",
+                level="warning",
+                status=outcome.status.value,
+                new_status=outcome.status.value,
+                errors=outcome.errors,
+            )
         else:
-            logger.info("claim_ingested", status=outcome.status.value)
+            emit(
+                "claim_ingested",
+                status=outcome.status.value,
+                new_status=outcome.status.value,
+            )
 
 
 @logger.inject_lambda_context(clear_state=True)
@@ -105,6 +116,7 @@ def handler(event: dict[str, Any], context: LambdaContext) -> dict[str, Any]:
     )
     logger.info(
         "batch_completed",
+        event="batch_completed",
         batch_size=len(event["Records"]),
         failed=len(response["batchItemFailures"]),
     )
