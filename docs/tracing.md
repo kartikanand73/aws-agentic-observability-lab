@@ -8,7 +8,24 @@ Active tracing is on for all three functions. One claim normally produces **thre
 | Dispatcher | `dispatch_job` | `claim_job`, `publish_job`, `confirm_dispatch` (and `query_jobs` once per page) |
 | Worker | `process_job` | `claim_job`, `load_claim`, `analyze_claim`, `save_result` |
 
-They are not joined into one, because the work is not continuous: a job waits up to five minutes in
+**The agent adds no fourth trace.** The worker waits for its answer, so it is one continuous piece of
+work. The worker's trace header goes with the call, and the agent's spans join the worker's trace:
+
+```text
+process_job                                  worker
+  invoke_agent                               worker, waiting
+    POST /invocations                        AgentCore
+      invoke_agent claims-analysis-agent     the Strands agent
+        chat                                 one per model call
+        execute_tool read_claim
+        execute_tool analyze_claim
+        execute_tool check_policy_rules
+```
+
+The Lambda functions use the X-Ray SDK and the agent uses OpenTelemetry (ADOT). They meet in
+`aws/spans` because both understand the same trace header.
+
+The traces of the three functions are not joined into one, because the work is not continuous: a job waits up to five minutes in
 DynamoDB, and a new schedule event, unrelated to the upload, starts the next step. Reusing the old
 trace ID would show a false five-minute operation.
 

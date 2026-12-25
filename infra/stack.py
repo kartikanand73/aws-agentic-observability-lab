@@ -1,8 +1,10 @@
 """Phase 1: S3 -> EventBridge -> SQS -> ingestion Lambda -> DynamoDB.
 
 Phase 2 (infra/processing.py) adds the scheduled dispatcher and the processing worker.
+Phase 3 (infra/agent.py) adds the agent the worker calls.
 """
 
+from pathlib import Path
 from typing import Any
 
 import aws_cdk as cdk
@@ -16,13 +18,22 @@ from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
+from infra.agent import ClaimAgent
 from infra.config import POWERTOOLS_LAYER_ARN, EnvConfig
 from infra.functions import function_log_group, python_function
 from infra.processing import INDEX_ATTRIBUTES, STATUS_INDEX, ProcessingPipeline
 
 
 class IngestionStack(cdk.Stack):
-    def __init__(self, scope: Construct, id_: str, *, config: EnvConfig, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        scope: Construct,
+        id_: str,
+        *,
+        config: EnvConfig,
+        agent_package: Path,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(scope, id_, **kwargs)
         self.config = config
         cdk.Tags.of(self).add("project", "aws-agentic-observability-lab")
@@ -51,6 +62,7 @@ class IngestionStack(cdk.Stack):
         )
         rule = self._rule(bucket, queue, events_dlq)
         self._acknowledge_findings(bucket, events_dlq, role, function)
+        agent = ClaimAgent(self, "Agent", config=config, bucket=bucket, package=agent_package)
         processing = ProcessingPipeline(
             self,
             "Processing",
@@ -58,6 +70,7 @@ class IngestionStack(cdk.Stack):
             bucket=bucket,
             table=table,
             layer=self.powertools_layer,
+            agent_runtime_arn=agent.runtime_arn,
         )
 
         for name, value in {
@@ -70,6 +83,7 @@ class IngestionStack(cdk.Stack):
             "LogGroupName": log_group.log_group_name,
             "RuleName": rule.rule_name,
             **processing.outputs,
+            **agent.outputs,
         }.items():
             cdk.CfnOutput(self, name, value=value)
 

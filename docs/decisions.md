@@ -70,7 +70,7 @@ by adding a shard suffix to the key.
 job its own trace span and an unambiguous success or failure.
 
 **19. Analysis sits behind `ClaimAnalyzer`.** The worker owns leases, retries, tracing and storage.
-A Phase 3 AgentCore adapter only has to turn a claim into a result, and is chosen in one function,
+The Phase 3 AgentCore adapter only has to turn a claim into a result, and is chosen in one function,
 `build_analyzer`. *Consequence:* an agent call that can outlast 20 seconds needs a longer timeout,
 lease and visibility timeout together; the configuration check enforces that.
 
@@ -80,3 +80,38 @@ DLQ while the table still said the job was pending.
 **21. Phase 2 lives in the same stack.** The specification asked for it, and it keeps references
 simple. New resources sit under one `Processing` construct, so Phase 1 logical IDs are unchanged
 and nothing was replaced.
+
+## Phase 3 (accepted 2026-12-25)
+
+**22. The agent replaces one step, not the pipeline.** It sits behind `ClaimAnalyzer`, so leases,
+retries, duplicates and the single committed result work exactly as before.
+
+**23. Code decides facts; the model writes words.** Whether a claim needs a look is set by the rules.
+The model can't hide a failed rule or raise an alarm when all passed. *Consequence:* the model's value
+here is the summary and the wording of what to check.
+
+**24. Tools take no arguments.** The request fixes which claim is read. Neither the model nor text
+inside a claim can point a tool at another file.
+
+**25. The worker checks the agent.** It recalculates the total and compares claim ID, type, line count
+and limit. A mismatch is retried like any other failure. There is no silent fallback to arithmetic,
+because that would hide a broken agent.
+
+**26. Private details never reach the model.** Not sending them is stronger than redacting them later.
+Prompts, tool data and answers are also redacted from traces.
+
+**27. The correlation ID is the AgentCore session ID.** The agent's own tooling can then be searched
+with the same ID. The agent keeps no memory, so a retry in the same session starts clean.
+
+**28. One claim per worker invocation.** A slow agent call can't hold up other claims, and each claim
+gets its own trace. *Consequence:* more Lambda invocations.
+
+**29. No automatic SDK retry on the agent call.** A slow call may still be running, and a second one
+costs money. SQS retries later instead. *Remaining risk:* a crash after the agent answers but before
+the result is saved pays for a second call. Tools are read-only, so nothing else happens twice.
+
+**30. Nova 2 Lite through the US inference profile.** It is inexpensive and supports tools.
+*Consequence:* a request can run in Ohio or Oregon as well as Virginia. Review this before using real
+data.
+
+**31. An on/off switch.** Set `analyzer` to `deterministic` and deploy to return to Phase 2 behavior.

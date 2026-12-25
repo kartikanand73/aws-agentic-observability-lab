@@ -4,8 +4,12 @@ uv run python -m scripts.deploy --diff-only
 uv run python -m scripts.deploy
 """
 
+import contextlib
+
+import boto3
 from botocore.exceptions import ClientError
 
+from scripts import build_agent
 from scripts._common import REGION, cdk, connect, outputs, parser, stack_name
 
 
@@ -15,8 +19,15 @@ def main() -> None:
     cli.add_argument("--diff-only", action="store_true", help="show changes, deploy nothing")
     cli.add_argument("--bootstrap", action="store_true", help="run cdk bootstrap if it is missing")
     cli.add_argument("--yes", action="store_true", help="skip the IAM change prompt")
+    cli.add_argument(
+        "--analyzer",
+        choices=["deterministic", "agentcore"],
+        default="agentcore",
+        help="who analyzes claims: plain arithmetic, or the agent",
+    )
     args = cli.parse_args()
     session, account = connect(args)
+    build_agent.main()
 
     try:
         session.client("ssm").get_parameter(Name="/cdk-bootstrap/hnb659fds/version")
@@ -30,6 +41,7 @@ def main() -> None:
     context = [
         "-c", f"env={args.env}",
         "-c", f"log_retention_days={args.log_retention_days}",
+        "-c", f"analyzer={args.analyzer}",
     ]  # fmt: skip
     name = stack_name(args.env)
     if args.diff_only:
@@ -41,8 +53,18 @@ def main() -> None:
         cdk(session, account, "bootstrap", f"aws://{account}/{REGION}", *context)
     approval = "never" if args.yes else "broadening"
     cdk(session, account, "deploy", name, "--require-approval", approval, *context)
-    for key, value in outputs(session, args.env).items():
+    values = outputs(session, args.env)
+    set_agent_log_retention(session, values["AgentLogGroupName"], args.log_retention_days)
+    for key, value in values.items():
         print(f"{key}: {value}")
+
+
+def set_agent_log_retention(session: boto3.Session, name: str, days: int) -> None:
+    """AgentCore creates this log group itself and would keep it forever."""
+    logs = session.client("logs")
+    with contextlib.suppress(logs.exceptions.ResourceAlreadyExistsException):
+        logs.create_log_group(logGroupName=name)
+    logs.put_retention_policy(logGroupName=name, retentionInDays=days)
 
 
 if __name__ == "__main__":

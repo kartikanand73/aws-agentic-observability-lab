@@ -18,15 +18,22 @@ flowchart TB
     PQ --> W[Processing worker Lambda]
     PQ -.->|5 failed receives| PD[Processing DLQ]
   end
+  subgraph P3[Phase 3: agent in AgentCore Runtime]
+    direction LR
+    A[Claims analysis agent<br/>Strands] --> M[Bedrock model<br/>Nova 2 Lite]
+    A --> T[read_claim<br/>analyze_claim<br/>check_policy_rules]
+  end
+  W <-->|InvokeAgentRuntime| A
   DB[(DynamoDB jobs<br/>+ status index)]
   L -->|conditional PutItem| DB
   DB -->|Query status index| DISP
   DISP -->|conditional UpdateItem| DB
   W -->|conditional UpdateItem| DB
   S3 -->|GetObjectVersion| W
+  S3 -->|GetObjectVersion| T
 ```
 
-All three functions write JSON logs to CloudWatch and traces to X-Ray.
+All three functions and the agent write JSON logs to CloudWatch and traces to X-Ray.
 
 ## Job lifecycle
 
@@ -58,6 +65,8 @@ error. `src/shared/job_store.py` makes each change with a single conditional `Up
 **Leases.** Every claim writes a new random `lease_token` and an expiry time. Only the token holder
 may finish its step. Anyone may take the job once the lease has expired.
 
+The values below are for the `deterministic` analyzer; the agent's are listed further down.
+
 | State | Lease | Why that long |
 |---|---|---|
 | `DISPATCHING` | 2 min | Outlasts the dispatcher's 60 s timeout |
@@ -82,6 +91,41 @@ may finish its step. Anyone may take the job once the lease has expired.
 | Retryable error on the fifth delivery | Job is `FAILED` and the message goes to the DLQ |
 | Stored hash doesn't match, or claim no longer valid | Job is `FAILED` at once |
 | Lost message or worker crash, three recoveries used | Job is `FAILED` |
+| Agent fails, times out or answers wrongly | The worker rejects the answer and SQS retries; after five, `FAILED` |
+
+## The agent
+
+The worker sends the agent a job ID, a correlation ID and the location of the file. The agent then:
+
+1. calls `read_claim`, which fetches the exact file version from S3;
+2. calls `analyze_claim`, which works out facts such as the largest line;
+3. calls `check_policy_rules`, which applies four fictional rules;
+4. writes a short summary and lists what a person should check.
+
+| Rule | Fails when |
+|---|---|
+| `amount_is_positive` | The total is zero |
+| `amount_within_review_limit` | The total is over the review limit (5,000 by default) |
+| `amount_not_close_to_limit` | The total is at 90% or more of the limit |
+| `medical_claim_has_diagnosis` | A professional or institutional claim has no diagnosis code |
+
+**The model writes words; code decides facts.** Amounts, rule results and `needs_investigation` come
+from the tools. The worker also recalculates the total and rejects an answer that differs.
+
+**What the model never sees:** member, payer, provider and diagnosis code. `read_claim` removes
+them.
+
+**Settings that change with the agent.** `analyzer` in `cdk.json` is `agentcore` or
+`deterministic`:
+
+| | `deterministic` | `agentcore` |
+|---|---|---|
+| Worker timeout | 20 s | 120 s |
+| Processing lease | 45 s | 150 s |
+| Visibility timeout | 120 s | 720 s |
+| `QUEUED` lease | 60 min | 75 min |
+| Claims per batch | 5 | 1 |
+| Jobs per dispatcher run | 200 | 50 |
 
 ## Ingestion outcomes
 
@@ -109,7 +153,8 @@ for a job. For a message too malformed to identify a job, it derives from the SQ
 | Any | `status_updated_at`, `lease_token`, `lease_expires_at`, `failure_code`, `failed_at` |
 
 `processing_result` includes the **total charge amount**, which Phase 1 did not store. The claim
-body, member ID and provider are still never stored in the table.
+body, member ID and provider are still never stored in the table. With the agent, it also has an
+`agent` section with the summary, rule results, investigation items, tools used and token counts.
 
 The index `status-created-at-index` (`status`, `created_at`) finds waiting jobs without a scan.
 
@@ -126,6 +171,11 @@ The index `status-created-at-index` (`status`, `created_at`) finds waiting jobs 
 | Worker role | `s3:GetObjectVersion` | `<bucket>/claims/incoming/*` |
 | | `dynamodb:UpdateItem` | Jobs table |
 | | `sqs:ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` | Processing queue |
+| | `bedrock-agentcore:InvokeAgentRuntime` | This agent only |
+| Agent role | `s3:GetObjectVersion` | `<bucket>/claims/incoming/*` |
+| | `bedrock:InvokeModel`, `InvokeModelWithResponseStream` | Nova 2 Lite, in the three US regions its profile uses |
+| | Four `logs` actions | Its own log group |
+| | Four `xray` actions | `*` (no resource-level scoping) |
 | Scheduler role | `lambda:InvokeFunction` | Dispatcher only |
 | All three functions | `logs:CreateLogStream`, `PutLogEvents` | Their own log group |
 | | `xray:PutTraceSegments`, `PutTelemetryRecords` | `*` (no resource-level scoping) |

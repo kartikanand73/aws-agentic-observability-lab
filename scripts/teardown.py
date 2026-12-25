@@ -3,8 +3,10 @@
 uv run python -m scripts.teardown
 """
 
+import contextlib
 import sys
 
+from scripts import build_agent
 from scripts._common import cdk, connect, outputs, parser, stack_name
 
 
@@ -27,7 +29,11 @@ def main() -> None:
     failed = session.resource("s3").Bucket(values["BucketName"]).object_versions.delete()
     if any(page.get("Errors") for page in failed):
         sys.exit("Some objects could not be deleted: the stack was left in place")
+    build_agent.main()  # CDK needs the package present even to delete the stack
     cdk(session, account, "destroy", name, "--force", "-c", f"env={args.env}")
+    logs = session.client("logs")
+    with contextlib.suppress(logs.exceptions.ResourceNotFoundException):
+        logs.delete_log_group(logGroupName=values["AgentLogGroupName"])
     print("Done. CDK bootstrap resources (CDKToolkit) are shared and were left in place.")
 
 

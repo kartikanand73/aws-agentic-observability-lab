@@ -17,6 +17,7 @@ from aws_lambda_powertools.utilities.typing import LambdaContext
 from botocore.config import Config
 from pydantic import ValidationError
 
+from processing.agentcore import AgentCoreAnalyzer
 from processing.analyzer import ClaimAnalyzer, DeterministicAnalyzer
 from processing.service import Delivery, ProcessingService, WorkerSettings
 from shared.correlation import correlation_id_for_message
@@ -35,8 +36,18 @@ class MalformedMessageError(Exception):
 
 
 def build_analyzer() -> ClaimAnalyzer:
-    """The one place that chooses an implementation. Phase 3 adds an adapter here."""
-    return DeterministicAnalyzer(Decimal(os.environ["CLAIM_REVIEW_THRESHOLD"]))
+    """The one place that chooses an implementation."""
+    deterministic = DeterministicAnalyzer(Decimal(os.environ["CLAIM_REVIEW_THRESHOLD"]))
+    if os.getenv("ANALYZER", "deterministic") != "agentcore":
+        return deterministic
+    config = Config(
+        connect_timeout=5,
+        read_timeout=int(os.environ["AGENT_TIMEOUT_SECONDS"]),
+        # No SDK retry: a slow agent may still be working, and a second call is paid for twice.
+        retries={"mode": "standard", "total_max_attempts": 1},
+    )
+    client = boto3.client("bedrock-agentcore", config=config)
+    return AgentCoreAnalyzer(client, os.environ["AGENT_RUNTIME_ARN"], deterministic)
 
 
 @lru_cache(maxsize=1)

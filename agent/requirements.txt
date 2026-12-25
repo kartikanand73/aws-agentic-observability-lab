@@ -1,0 +1,6 @@
+# Installed into the AgentCore Runtime package.
+strands-agents==1.71.0
+bedrock-agentcore==1.30.0
+aws-opentelemetry-distro==0.24.0
+aws-lambda-powertools==3.42.2
+pydantic==2.14.4

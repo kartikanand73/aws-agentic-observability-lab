@@ -84,6 +84,34 @@ filter event in ["dispatch_claimed", "processing_started", "job_completed"]
 | sort end_to_end desc
 ```
 
+## With the agent (Phase 3)
+
+Add the agent's log group, `/aws/bedrock-agentcore/runtimes/ai_obs_dev_claim_agent-<id>-DEFAULT`, to
+the three above. The deploy script prints its exact name.
+
+**One claim, including what the agent did**
+
+```text
+fields @timestamp, service, event, tool, new_status, duration_ms, coalesce(xray_trace_id, trace_id) as trace
+| filter correlation_id = "<id>" and ispresent(event)
+| sort @timestamp asc
+```
+
+**Tokens and time per agent run**
+
+```text
+filter event = "agent_completed"
+| stats count(*) as runs, avg(input_tokens) as avg_input, avg(output_tokens) as avg_output, avg(duration_ms) as avg_ms, max(duration_ms) as max_ms by bin(1h)
+```
+
+**Agent failures**
+
+```text
+fields @timestamp, correlation_id, error_code, duration_ms
+| filter event = "agent_failed"
+| sort @timestamp desc
+```
+
 ## Ingestion only (Phase 1)
 
 Log group: `/aws/lambda/ai-obs-dev-ingestion`

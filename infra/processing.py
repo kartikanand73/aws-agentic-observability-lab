@@ -42,6 +42,7 @@ class ProcessingPipeline(Construct):
         bucket: s3.Bucket,
         table: dynamodb.Table,
         layer: lambda_.ILayerVersion,
+        agent_runtime_arn: str,
     ) -> None:
         super().__init__(scope, id_)
         self._config = config
@@ -73,26 +74,40 @@ class ProcessingPipeline(Construct):
             },
         )
         claims_arn = bucket.arn_for_objects(f"{config.incoming_prefix}*")
+        worker_grants: list[Grant] = [
+            ("ReadClaimVersions", ["s3:GetObjectVersion"], claims_arn),
+            ("ChangeJobState", ["dynamodb:UpdateItem"], table.table_arn),
+            (
+                "ConsumeQueue",
+                ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"],
+                queue.queue_arn,
+            ),
+        ]
+        worker_environment = {
+            "PROCESSING_LEASE_SECONDS": str(config.processing_lease_seconds),
+            "MAX_RECEIVE_COUNT": str(config.max_receive_count),
+            "CLAIM_REVIEW_THRESHOLD": str(config.claim_review_threshold),
+        }
+        if config.uses_agent:
+            invoke = ["bedrock-agentcore:InvokeAgentRuntime"]
+            endpoint = f"{agent_runtime_arn}/runtime-endpoint/DEFAULT"
+            worker_grants += [
+                ("InvokeAgent", invoke, agent_runtime_arn),
+                ("InvokeAgentEndpoint", invoke, endpoint),
+            ]
+            worker_environment |= {
+                "ANALYZER": config.analyzer,
+                "AGENT_RUNTIME_ARN": agent_runtime_arn,
+                "AGENT_TIMEOUT_SECONDS": str(config.agent_timeout_seconds),
+            }
         worker = self._function(
             "Processor",
             suffix="processor",
             description="Analyzes one claim per job and commits a single result",
             handler="processing.handler.handler",
             timeout_seconds=config.worker_timeout_seconds,
-            grants=[
-                ("ReadClaimVersions", ["s3:GetObjectVersion"], claims_arn),
-                ("ChangeJobState", ["dynamodb:UpdateItem"], table.table_arn),
-                (
-                    "ConsumeQueue",
-                    ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"],
-                    queue.queue_arn,
-                ),
-            ],
-            environment={
-                "PROCESSING_LEASE_SECONDS": str(config.processing_lease_seconds),
-                "MAX_RECEIVE_COUNT": str(config.max_receive_count),
-                "CLAIM_REVIEW_THRESHOLD": str(config.claim_review_threshold),
-            },
+            grants=worker_grants,
+            environment=worker_environment,
         )
         lambda_.EventSourceMapping(
             self,

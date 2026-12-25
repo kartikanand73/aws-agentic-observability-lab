@@ -1,4 +1,8 @@
+import functools
 import json
+import re
+import tempfile
+from pathlib import Path
 
 import aws_cdk as cdk
 import pytest
@@ -8,12 +12,20 @@ from infra.config import load_config
 from infra.stack import IngestionStack
 
 
+@functools.cache
+def fake_package():
+    folder = Path(tempfile.mkdtemp())
+    (folder / "serve.py").write_text("")
+    return folder
+
+
 def build(**context):
     config = load_config(context.get)
     stack = IngestionStack(
         cdk.App(),
         "test",
         config=config,
+        agent_package=fake_package(),
         env=cdk.Environment(account="123456789012", region="us-east-1"),
     )
     return Template.from_stack(stack)
@@ -25,11 +37,15 @@ def template():
 
 
 def resources(template, type_, phase=None):
-    """Phase 2 resources live under the `Processing` construct, so their IDs start with it."""
+    """Later phases live under their own construct, so their IDs start with its name."""
+
+    def phase_of(logical_id):
+        return {"Processing": 2, "Agent": 3}.get(re.match("Processing|Agent|", logical_id)[0], 1)
+
     return [
         r["Properties"]
         for logical_id, r in template.find_resources(type_).items()
-        if phase is None or logical_id.startswith("Processing") == (phase == 2)
+        if phase in (None, phase_of(logical_id))
     ]
 
 
@@ -45,8 +61,9 @@ def test_exact_resource_inventory(template):
         "AWS::SQS::QueuePolicy": 5,
         "AWS::DynamoDB::Table": 1,
         "AWS::Logs::LogGroup": 3,
-        "AWS::IAM::Role": 4,
-        "AWS::IAM::Policy": 4,
+        "AWS::IAM::Role": 5,
+        "AWS::IAM::Policy": 5,
+        "AWS::BedrockAgentCore::Runtime": 1,
         "AWS::Lambda::Function": 3,
         "AWS::Lambda::EventSourceMapping": 2,
         "AWS::Events::Rule": 1,
@@ -163,6 +180,7 @@ def test_log_retention_is_configurable():
         {"env": "Prod_1"},
         {"claim_review_threshold": "lots"},
         {"claim_review_threshold": "-1"},
+        {"analyzer": "magic"},
     ],
 )
 def test_bad_configuration_is_refused(bad):

@@ -1,6 +1,6 @@
 [project]
 name = "aws-agentic-observability-lab"
-version = "0.2.0"
+version = "0.3.0"
 description = "Event-driven claim ingestion and scheduled processing with end-to-end correlation"
 requires-python = "==3.12.*"
 dependencies = [
@@ -23,11 +23,19 @@ dev = [
   "boto3-stubs[s3,dynamodb,sqs,logs,xray,cloudformation]",
 ]
 
+# The agent's libraries. Keep in step with agent/requirements.txt.
+agent = [
+  "strands-agents==1.71.0",
+  "bedrock-agentcore==1.30.0",
+  "aws-opentelemetry-distro==0.24.0",
+]
+
 [tool.uv]
+default-groups = ["dev", "agent"]
 package = false
 
 [tool.pytest.ini_options]
-pythonpath = ["src", "."]
+pythonpath = ["src", "agent", "."]
 testpaths = ["tests"]
 
 [tool.ruff]
@@ -38,10 +46,11 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
 "scripts/**" = ["S603", "S607"]
+"agent/main.py" = ["E402"]  # the redaction setting must come before the imports
 
 [tool.mypy]
 python_version = "3.12"
-mypy_path = "src"
+mypy_path = "src:agent"
 explicit_package_bases = true
 strict = true
 plugins = ["pydantic.mypy"]

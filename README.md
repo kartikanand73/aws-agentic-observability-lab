@@ -7,11 +7,15 @@ through three functions, their logs and traces, and the database. All claims are
 - **Phase 2:** every five minutes, dispatch waiting jobs to a worker that analyzes each claim and
   commits exactly one result, recovering from crashes along the way.
 
+- **Phase 3:** a Strands agent in Amazon Bedrock AgentCore Runtime reads each claim, checks fictional
+  policy rules with tools, and writes a summary with points to investigate.
+
 ```mermaid
 flowchart LR
   S3[(S3)] --> EB[EventBridge] --> Q1[SQS] --> L1[Ingestion] --> DB[(DynamoDB)]
   SCH[Scheduler<br/>5 min] --> L2[Dispatcher] --> Q2[SQS] --> L3[Worker] --> DB
   DB --> L2
+  L3 <--> AG[AgentCore agent<br/>3 tools + model]
 ```
 
 - [Architecture, lifecycle, failure handling and permissions](docs/architecture.md)
@@ -19,13 +23,16 @@ flowchart LR
 - [Tracing and correlation](docs/tracing.md)
 - [Logs Insights queries](docs/logs-insights.md)
 - [Phase 2 test evidence, limits and practices](docs/phase-2-evidence.md)
+- [Phase 3 test evidence and limits](docs/phase-3-evidence.md)
 
-AgentCore, dashboards and alarms are not implemented.
+The agent does not make coverage decisions. Dashboards, alarms and custom metrics are not
+implemented.
 
 ## Prerequisites
 
 - [uv](https://docs.astral.sh/uv/) (installs Python 3.12 if needed) and Node.js 20 or newer
 - AWS credentials, for example from `aws login`
+- Access to Amazon Nova 2 Lite in Amazon Bedrock
 - Docker is not needed
 
 Commands below work in PowerShell, cmd and bash.
@@ -36,7 +43,7 @@ Commands below work in PowerShell, cmd and bash.
 uv sync
 uv run pytest
 uv run ruff check .
-uv run mypy src infra scripts app.py
+uv run mypy src infra scripts agent app.py
 ```
 
 Tests use fake credentials and in-memory AWS services.
@@ -58,20 +65,33 @@ and region.
 |---|---|---|
 | `--env` | `dev` | Resource prefix becomes `ai-obs-<env>` |
 | `--log-retention-days` | `14` | Any value CloudWatch accepts, up to 365 |
+| `--analyzer` | `agentcore` | `deterministic` turns the agent off |
 | `--profile` | none | AWS profile |
 
 The review threshold is `claim_review_threshold` in `cdk.json` (default `5000.00`).
 
 Security checks (cdk-nag) run on every synth. A new finding stops the deployment.
 
+## Try the agent on your computer
+
+```sh
+uv run python -m scripts.run_agent data/claims/03-institutional-inpatient.json
+```
+
+This runs the same agent code against a local file with the real Bedrock model. It creates nothing in
+AWS and costs a fraction of a cent.
+
 ## Integration tests
 
 ```sh
 uv run python -m scripts.integration_test
 uv run python -m scripts.integration_test_phase2
+uv run python -m scripts.integration_test_phase3
 ```
 
-The first covers ingestion; the second waits for the real schedule and takes about 15 minutes. It
+The first covers ingestion. The third covers the agent and takes up to 10 minutes. The second covers
+dispatch and recovery: run it with `--analyzer deterministic` deployed, where it takes about 15
+minutes, because the agent's longer timeouts stretch its retry test to about an hour. It
 also writes four synthetic jobs to the table to stage a crash, a race and a permanent failure.
 
 The first uploads the 10 claims, replays events, checks access controls and waits about 8 minutes for a
@@ -121,6 +141,7 @@ app.py, infra/      CDK app, configuration, stack
 src/ingestion/      Lambda handler, service, repository
 src/dispatcher/     scheduled dispatcher
 src/processing/     worker and the ClaimAnalyzer interface
+agent/              the Strands agent, its tools and its AgentCore entry point
 src/shared/         logging, tracing, correlation, schemas, lifecycle, job store
 data/claims/        10 synthetic claims (7 valid, 3 invalid)
 tests/              unit and infrastructure tests

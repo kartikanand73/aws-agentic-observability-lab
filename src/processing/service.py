@@ -88,7 +88,7 @@ class ProcessingService:
             if job is None:
                 return
             try:
-                result = self._analyze(job)
+                result = self._analyze(job, emit)
                 self._commit(job, token, result, started_at, emit)
             except PermanentClaimError as error:
                 self._fail(job, token, str(error), emit)
@@ -143,7 +143,7 @@ class ProcessingService:
         )
         return job
 
-    def _analyze(self, job: Job) -> AnalysisResult:
+    def _analyze(self, job: Job, emit: Emit) -> AnalysisResult:
         with record_span("load_claim"):
             response = self._s3.get_object(
                 Bucket=job.source_bucket, Key=job.source_key, VersionId=job.source_version_id
@@ -157,7 +157,18 @@ class ProcessingService:
             except ValidationError:
                 # `from None` keeps claim values out of tracebacks and traces.
                 raise PermanentClaimError("claim_no_longer_valid") from None
-            return self._analyzer.analyze(claim)
+            result = self._analyzer.analyze(claim, job)
+        if result.agent:
+            emit(
+                "agent_result_accepted",
+                agent_trace_id=result.agent_trace_id,
+                model_id=result.agent.model_id,
+                tools_used=result.agent.tools_used,
+                needs_investigation=result.agent.needs_investigation,
+                input_tokens=result.agent.input_tokens,
+                output_tokens=result.agent.output_tokens,
+            )
+        return result
 
     def _commit(
         self, job: Job, token: str, result: AnalysisResult, started_at: datetime, emit: Emit

@@ -389,10 +389,10 @@ class DuringAnalysis(DeterministicAnalyzer):
         super().__init__(Decimal("5000.00"))
         self._callback = callback
 
-    def analyze(self, claim):
+    def analyze(self, claim, job):
         callback, self._callback = self._callback, lambda: None
         callback()
-        return super().analyze(claim)
+        return super().analyze(claim, job)
 
 
 def run_worker(pipeline, worker, message):
@@ -847,5 +847,5 @@ def test_worker_reads_its_settings_from_the_environment(monkeypatch):
         claim_type=ClaimType.DENTAL,
         currency="USD",
     )
-    result = worker_module.build_analyzer().analyze(claim)
+    result = worker_module.build_analyzer().analyze(claim, None)
     assert (result.category, result.exceeds_threshold) == ("dental", True)

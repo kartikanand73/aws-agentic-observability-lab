@@ -40,8 +40,18 @@ class EnvConfig:
     processing_batch_size: int = 5
     claim_review_threshold: Decimal = Decimal("5000.00")
 
+    # Phase 3: agent
+    analyzer: str = "deterministic"
+    agent_timeout_seconds: int = 100
+    agent_idle_seconds: int = 60
+    agent_max_lifetime_seconds: int = 900
+
     def __post_init__(self) -> None:
         """Recovery is only safe if a lease outlives the work it protects."""
+        if self.analyzer not in ("deterministic", "agentcore"):
+            raise ValueError("analyzer must be deterministic or agentcore")
+        if self.uses_agent and self.agent_timeout_seconds >= self.worker_timeout_seconds:
+            raise ValueError("the worker must outlast the agent call")
         if self.dispatch_lease_seconds <= self.dispatcher_timeout_seconds:
             raise ValueError("dispatch lease must outlast the dispatcher timeout")
         if self.processing_lease_seconds <= self.worker_timeout_seconds:
@@ -54,12 +64,21 @@ class EnvConfig:
             raise ValueError("queued lease must outlast every SQS retry")
 
     @property
+    def uses_agent(self) -> bool:
+        return self.analyzer == "agentcore"
+
+    @property
     def processing_visibility_seconds(self) -> int:
         return self.worker_timeout_seconds * 6
 
     @property
     def prefix(self) -> str:
         return f"ai-obs-{self.env_name}"
+
+    @property
+    def agent_name(self) -> str:
+        """AgentCore names allow letters, digits and underscores only."""
+        return f"{self.prefix}-claim-agent".replace("-", "_")
 
     @property
     def visibility_timeout_seconds(self) -> int:
@@ -82,6 +101,20 @@ def load_config(get_context: Callable[[str], Any]) -> EnvConfig:
         raise ValueError("claim_review_threshold must be a number") from None
     if not threshold.is_finite() or threshold < 0:
         raise ValueError("claim_review_threshold must be zero or more")
+    analyzer = str(get_context("analyzer") or "deterministic")
+    # An agent call takes seconds, not milliseconds, so every limit around it grows together.
+    # One claim per batch keeps a slow call from delaying others, and gives each claim its trace.
+    agent_settings: dict[str, Any] = {
+        "worker_timeout_seconds": 120,
+        "processing_lease_seconds": 150,
+        "queued_lease_seconds": 4500,
+        "processing_batch_size": 1,
+        "max_jobs_per_run": 50,
+    }
     return EnvConfig(
-        env_name=env_name, log_retention_days=retention, claim_review_threshold=threshold
+        env_name=env_name,
+        log_retention_days=retention,
+        claim_review_threshold=threshold,
+        analyzer=analyzer,
+        **(agent_settings if analyzer == "agentcore" else {}),
     )
