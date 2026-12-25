@@ -1,0 +1,156 @@
+import json
+
+import aws_cdk as cdk
+import pytest
+from aws_cdk.assertions import Match, Template
+
+from infra.config import load_config
+from infra.stack import IngestionStack
+
+
+def build(**context):
+    config = load_config(context.get)
+    stack = IngestionStack(
+        cdk.App(),
+        "test",
+        config=config,
+        env=cdk.Environment(account="123456789012", region="us-east-1"),
+    )
+    return Template.from_stack(stack)
+
+
+@pytest.fixture(scope="module")
+def template():
+    return build()
+
+
+def resources(template, type_):
+    return [r["Properties"] for r in template.find_resources(type_).values()]
+
+
+def test_exact_resource_inventory(template):
+    """Also proves CDK added no hidden helper Lambdas or roles."""
+    counts: dict[str, int] = {}
+    for resource in template.to_json()["Resources"].values():
+        counts[resource["Type"]] = counts.get(resource["Type"], 0) + 1
+    assert counts == {
+        "AWS::S3::Bucket": 1,
+        "AWS::S3::BucketPolicy": 1,
+        "AWS::SQS::Queue": 3,
+        "AWS::SQS::QueuePolicy": 3,
+        "AWS::DynamoDB::Table": 1,
+        "AWS::Logs::LogGroup": 1,
+        "AWS::IAM::Role": 1,
+        "AWS::IAM::Policy": 1,
+        "AWS::Lambda::Function": 1,
+        "AWS::Lambda::EventSourceMapping": 1,
+        "AWS::Events::Rule": 1,
+    }
+
+
+def test_names_use_environment_prefix(template):
+    names = {
+        "AWS::S3::Bucket": "BucketName",
+        "AWS::SQS::Queue": "QueueName",
+        "AWS::DynamoDB::Table": "TableName",
+        "AWS::Lambda::Function": "FunctionName",
+        "AWS::Events::Rule": "Name",
+        "AWS::IAM::Role": "RoleName",
+    }
+    for type_, prop in names.items():
+        for properties in resources(template, type_):
+            assert properties[prop].startswith("ai-obs-dev-")
+
+
+def test_bucket_is_private_encrypted_versioned(template):
+    template.has_resource_properties(
+        "AWS::S3::Bucket",
+        {
+            "BucketEncryption": Match.any_value(),
+            "VersioningConfiguration": {"Status": "Enabled"},
+            "PublicAccessBlockConfiguration": {
+                "BlockPublicAcls": True,
+                "BlockPublicPolicy": True,
+                "IgnorePublicAcls": True,
+                "RestrictPublicBuckets": True,
+            },
+            "NotificationConfiguration": {"EventBridgeConfiguration": {"EventBridgeEnabled": True}},
+        },
+    )
+
+
+def test_every_queue_is_encrypted(template):
+    assert all(q["SqsManagedSseEnabled"] for q in resources(template, "AWS::SQS::Queue"))
+
+
+def test_all_resource_policies_deny_plain_http(template):
+    policies = resources(template, "AWS::SQS::QueuePolicy")
+    policies += resources(template, "AWS::S3::BucketPolicy")
+    for policy in policies:
+        denies = [s for s in policy["PolicyDocument"]["Statement"] if s["Effect"] == "Deny"]
+        assert denies[0]["Condition"] == {"Bool": {"aws:SecureTransport": "false"}}
+
+
+def test_only_eventbridge_is_granted_send(template):
+    for policy in resources(template, "AWS::SQS::QueuePolicy"):
+        for statement in policy["PolicyDocument"]["Statement"]:
+            if statement["Effect"] == "Allow":
+                assert statement["Principal"] == {"Service": "events.amazonaws.com"}
+                assert "aws:SourceArn" in statement["Condition"]["ArnEquals"]
+
+
+def test_queue_retry_settings(template):
+    [mapping] = resources(template, "AWS::Lambda::EventSourceMapping")
+    assert mapping["FunctionResponseTypes"] == ["ReportBatchItemFailures"]
+    template.has_resource_properties(
+        "AWS::SQS::Queue",
+        {
+            "QueueName": "ai-obs-dev-ingestion",
+            "VisibilityTimeout": 90,
+            "RedrivePolicy": Match.object_like({"maxReceiveCount": 5}),
+        },
+    )
+    [rule] = resources(template, "AWS::Events::Rule")
+    assert "DeadLetterConfig" in rule["Targets"][0]
+
+
+def test_role_has_exactly_the_reviewed_permissions(template):
+    [role] = resources(template, "AWS::IAM::Role")
+    assert "ManagedPolicyArns" not in role
+    [policy] = resources(template, "AWS::IAM::Policy")
+    granted, wildcard = set(), set()
+    for statement in policy["PolicyDocument"]["Statement"]:
+        actions = statement["Action"]
+        actions = {actions} if isinstance(actions, str) else set(actions)
+        granted |= actions
+        if statement["Resource"] == "*":
+            wildcard |= actions
+    xray = {"xray:PutTraceSegments", "xray:PutTelemetryRecords"}
+    assert wildcard == xray
+    assert granted == xray | {
+        "s3:GetObjectVersion",
+        "dynamodb:PutItem",
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+    }
+    assert "claims/incoming/*" in json.dumps(policy)
+
+
+def test_function_runtime_and_tracing(template):
+    [function] = resources(template, "AWS::Lambda::Function")
+    assert function["Runtime"] == "python3.12"
+    assert function["TracingConfig"] == {"Mode": "Active"}
+
+
+def test_log_retention_is_configurable():
+    [group] = resources(build(log_retention_days=30), "AWS::Logs::LogGroup")
+    assert group["RetentionInDays"] == 30
+
+
+@pytest.mark.parametrize("bad", [{"log_retention_days": 13}, {"env": "Prod_1"}])
+def test_bad_configuration_is_refused(bad):
+    with pytest.raises(ValueError):
+        load_config(bad.get)

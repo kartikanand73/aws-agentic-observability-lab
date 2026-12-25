@@ -1,0 +1,47 @@
+[project]
+name = "aws-agentic-observability-lab"
+version = "0.1.0"
+description = "Phase 1: event-driven claim ingestion with end-to-end correlation"
+requires-python = "==3.12.*"
+dependencies = [
+  "aws-cdk-lib==2.279.0",
+  "constructs>=10.0.0,<11",
+  "cdk-nag==3.1.0",
+]
+
+[dependency-groups]
+dev = [
+  # Mirrors what the Lambda layer provides at runtime.
+  "aws-lambda-powertools[parser,tracer]==3.42.2",
+  # crt lets boto3 read sessions created by `aws login`.
+  "boto3[crt]",
+  "moto[s3,dynamodb]==5.2.7",
+  "pytest>=8,<10",
+  "pytest-cov",
+  "ruff",
+  "mypy",
+  "boto3-stubs[s3,dynamodb,sqs,logs,xray,cloudformation]",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM"]
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+"scripts/**" = ["S603", "S607"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+explicit_package_bases = true
+strict = true
+plugins = ["pydantic.mypy"]
