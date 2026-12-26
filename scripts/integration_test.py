@@ -41,6 +41,13 @@ def poll(probe: Callable[[], Any], timeout: int, interval: int = 3) -> Any:
     return value
 
 
+def log_entries(events: Any) -> list[dict[str, Any]]:
+    """Our log entries, without metric lines, which also carry the correlation ID."""
+    entries = [json.loads(e["message"]) for e in events if e["message"].startswith("{")]
+    # Spans have an `_aws` field too, so look for the part only metric lines have.
+    return [e for e in entries if "CloudWatchMetrics" not in e.get("_aws", {})]
+
+
 def http_status(url: str) -> int:
     try:
         with urllib.request.urlopen(url, timeout=15) as response:  # noqa: S310
@@ -72,7 +79,7 @@ def main() -> None:
             startTime=int(started.timestamp() * 1000),
             filterPattern=f'{{ $.correlation_id = "{correlation_id}" }}',
         )
-        return [json.loads(e["message"]) for page in pages for e in page["events"]]
+        return [e for page in pages for e in log_entries(page["events"])]
 
     # 1. Ten uploads through the full path
     uploads: dict[str, tuple[str, str, str, int]] = {}

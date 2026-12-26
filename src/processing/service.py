@@ -5,6 +5,8 @@ A message whose job is finished, or held by a live worker, can therefore be drop
 """
 
 import hashlib
+import os
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -14,6 +16,7 @@ from aws_lambda_powertools import Logger
 from pydantic import ValidationError
 
 from processing.analyzer import AnalysisResult, ClaimAnalyzer
+from shared import faults, metrics
 from shared.job_store import Job, JobStore
 from shared.lifecycle import JobStatus
 from shared.messages import ProcessingMessage
@@ -88,6 +91,7 @@ class ProcessingService:
             if job is None:
                 return
             try:
+                _inject_worker_fault(job, emit)
                 result = self._analyze(job, emit)
                 self._commit(job, token, result, started_at, emit)
             except PermanentClaimError as error:
@@ -130,6 +134,7 @@ class ProcessingService:
             raise RetryableProcessingError("job does not exist")
         if not claim.applied:
             emit("duplicate_delivery", current_status=job.status.value)
+            self._count_attempt(job, "duplicate", {"DuplicateProcessingAttempts": 1})
             return None
         recovered = job.status is JobStatus.PROCESSING
         emit(
@@ -141,7 +146,21 @@ class ProcessingService:
             queue_wait_ms=elapsed_ms(delivery.sent_at, started_at),
             upstream_trace_id=delivery.upstream_trace_id,
         )
+        if recovered:
+            metrics.record({"JobsRecovered": 1}, correlation_id=job.correlation_id)
+        if delivery.receive_count == 1:
+            # Later deliveries include the visibility timeout, which is not queue time.
+            metrics.record(
+                {"QueueWaitTime": max(0, elapsed_ms(delivery.sent_at, started_at))},
+                correlation_id=job.correlation_id,
+            )
         return job
+
+    def _count_attempt(self, job: Job, outcome: str, values: dict[str, float]) -> None:
+        metrics.record(
+            {"ProcessingAttempts": 1}, correlation_id=job.correlation_id, outcome=outcome
+        )
+        metrics.record(values, correlation_id=job.correlation_id)
 
     def _analyze(self, job: Job, emit: Emit) -> AnalysisResult:
         with record_span("load_claim"):
@@ -167,6 +186,10 @@ class ProcessingService:
                 needs_investigation=result.agent.needs_investigation,
                 input_tokens=result.agent.input_tokens,
                 output_tokens=result.agent.output_tokens,
+                estimated_model_cost_usd=(
+                    str(result.agent.cost.estimated_model_cost_usd) if result.agent.cost else None
+                ),
+                agent_invocation_ms=result.agent_invocation_ms,
             )
         return result
 
@@ -193,7 +216,17 @@ class ProcessingService:
                 level="warning",
                 current_status=found.status.value if found else None,
             )
+            self._count_attempt(job, "discarded", {"DuplicateProcessingAttempts": 1})
             return
+        self._count_attempt(
+            job,
+            "completed",
+            {
+                "JobsCompleted": 1,
+                "WorkerProcessingLatency": elapsed_ms(started_at, completed_at),
+                "EndToEndLatency": max(0, elapsed_ms(job.event_time, completed_at)),
+            },
+        )
         emit(
             "job_completed",
             previous_status=JobStatus.PROCESSING.value,
@@ -223,6 +256,7 @@ class ProcessingService:
             new_status=JobStatus.FAILED.value,
             failure_code=code,
         )
+        self._count_attempt(job, "failed", {"JobsFailed": 1})
 
     def _retry_or_fail(
         self, job: Job, token: str, delivery: Delivery, error: Exception, emit: Emit
@@ -248,7 +282,18 @@ class ProcessingService:
                         previous_status=JobStatus.PROCESSING.value,
                         new_status=JobStatus.QUEUED.value,
                     )
+                    self._count_attempt(job, "retry", {})
         except Exception:
             # The lease expires on its own, so recovery does not depend on this write.
             emit("release_failed", level="exception")
         raise RetryableProcessingError(type(error).__name__) from None
+
+
+def _inject_worker_fault(job: Job, emit: Emit) -> None:
+    attempt = job.processing_attempts + 1
+    if faults.active(faults.WORKER_TIMEOUT, job.source_key, attempt):
+        emit("fault_injected", level="warning", fault=faults.WORKER_TIMEOUT)
+        time.sleep(900)  # Lambda stops the function first
+    if faults.active(faults.WORKER_CRASH, job.source_key, attempt):
+        emit("fault_injected", level="warning", fault=faults.WORKER_CRASH)
+        os._exit(1)

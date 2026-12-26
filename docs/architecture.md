@@ -23,6 +23,12 @@ flowchart TB
     A[Claims analysis agent<br/>Strands] --> M[Bedrock model<br/>Nova 2 Lite]
     A --> T[read_claim<br/>analyze_claim<br/>check_policy_rules]
   end
+  subgraph P4[Phase 4: operations]
+    direction LR
+    SCH2[EventBridge Scheduler<br/>every 5 minutes] --> R[Reconciler Lambda<br/>read-only]
+    CW[CloudWatch metrics] --> DASH[Dashboard]
+    CW --> AL[21 alarms] --> SNS[SNS topic] --> OP[Operator]
+  end
   W <-->|InvokeAgentRuntime| A
   DB[(DynamoDB jobs<br/>+ status index)]
   L -->|conditional PutItem| DB
@@ -31,9 +37,11 @@ flowchart TB
   W -->|conditional UpdateItem| DB
   S3 -->|GetObjectVersion| W
   S3 -->|GetObjectVersion| T
+  DB -->|Query status index| R
+  P1 & P2 & P3 & R -.->|metric lines in logs| CW
 ```
 
-All three functions and the agent write JSON logs to CloudWatch and traces to X-Ray.
+All four functions and the agent write JSON logs and metrics to CloudWatch, and traces to X-Ray.
 
 ## Job lifecycle
 
@@ -127,6 +135,22 @@ them.
 | Claims per batch | 5 | 1 |
 | Jobs per dispatcher run | 200 | 50 |
 
+## Operations
+
+| Question | Answered by |
+|---|---|
+| What happened to this claim? | Logs, by correlation ID |
+| Where did the time go? | Traces |
+| How often does it happen? | [Metrics](metrics.md) and the `ai-obs-dev-operations` dashboard |
+| When should someone act? | Alarms, sent to the `ai-obs-dev-alerts` topic |
+| How do we recover? | Leases and SQS retries first, then the [runbook](runbook.md) |
+
+**The reconciler** counts unfinished jobs by state every five minutes and reports those past their expected
+time. It never changes a job.
+
+**Fault injection** (`src/shared/faults.py`) is off unless the stack is deployed to `dev` with
+`--fault-injection`, and then affects only claims under `claims/incoming/fault/<name>/`.
+
 ## Ingestion outcomes
 
 | Case | Job record | SQS message |
@@ -147,7 +171,7 @@ for a job. For a message too malformed to identify a job, it derives from the SQ
 
 | Written by | Attributes |
 |---|---|
-| Ingestion | `job_id` (key), `correlation_id`, `status`, `environment`, `source_*`, `content_sha256`, `event_id`, `event_time`, `sqs_message_id`, `trace_id` (the ingestion trace), `created_at`, and claim metadata or `validation_errors` |
+| Ingestion | `job_id` (key), `correlation_id`, `replay_of` (replays only), `status`, `environment`, `source_*`, `content_sha256`, `event_id`, `event_time`, `sqs_message_id`, `trace_id` (the ingestion trace), `created_at`, and claim metadata or `validation_errors` |
 | Dispatcher | `dispatch_claimed_at`, `dispatch_trace_id`, `dispatch_attempts`, `queued_at`, `recovery_attempts` |
 | Worker | `processing_started_at`, `processing_trace_id`, `processing_message_id`, `processing_attempts`, `processing_result`, `completed_at` |
 | Any | `status_updated_at`, `lease_token`, `lease_expires_at`, `failure_code`, `failed_at` |
@@ -177,7 +201,10 @@ The index `status-created-at-index` (`status`, `created_at`) finds waiting jobs 
 | | Four `logs` actions | Its own log group |
 | | Four `xray` actions | `*` (no resource-level scoping) |
 | Scheduler role | `lambda:InvokeFunction` | Dispatcher only |
-| All three functions | `logs:CreateLogStream`, `PutLogEvents` | Their own log group |
+| Reconciler role | `dynamodb:Query` | Status index only |
+| Reconciler scheduler role | `lambda:InvokeFunction` | Reconciler only |
+| CloudWatch alarms | `sns:Publish` | Alert topic, from this account only |
+| All four functions | `logs:CreateLogStream`, `PutLogEvents` | Their own log group |
 | | `xray:PutTraceSegments`, `PutTelemetryRecords` | `*` (no resource-level scoping) |
 | EventBridge | `sqs:SendMessage` | Ingestion queue and events DLQ, from this rule only |
 

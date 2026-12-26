@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts._common import ROOT, connect, outputs, parser
-from scripts.integration_test import check, poll, results
+from scripts.integration_test import check, log_entries, poll, results
 
 sys.path.insert(0, str(ROOT / "src"))
 from shared.correlation import correlation_id_for_object  # noqa: E402
@@ -53,7 +53,7 @@ def main() -> None:
         return [str(e["message"]) for page in pages for e in page["events"]]
 
     def search(group: str, pattern: str) -> list[dict[str, Any]]:
-        return [json.loads(m) for m in raw(group, pattern) if m.startswith("{")]
+        return log_entries([{"message": m} for m in raw(group, pattern)])
 
     uploads: list[tuple[str, str]] = []
     for round_ in range(args.rounds):

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts._common import ROOT, connect, outputs, parser
-from scripts.integration_test import check, poll, results
+from scripts.integration_test import check, log_entries, poll, results
 
 sys.path.insert(0, str(ROOT / "src"))
 from shared.correlation import correlation_id_for_object  # noqa: E402
@@ -56,7 +56,7 @@ def main() -> None:
         pages = logs.get_paginator("filter_log_events").paginate(
             logGroupName=group, startTime=start_ms, filterPattern=pattern
         )
-        return [json.loads(e["message"]) for page in pages for e in page["events"]]
+        return [e for page in pages for e in log_entries(page["events"])]
 
     def history(job_id: str) -> list[dict[str, Any]]:
         found = [e for g in groups for e in search(g, f'{{ $.job_id = "{job_id}" }}')]

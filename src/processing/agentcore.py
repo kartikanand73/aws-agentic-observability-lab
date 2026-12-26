@@ -2,11 +2,13 @@
 
 import json
 from dataclasses import replace
+from time import perf_counter
 from typing import Any
 
 from pydantic import ValidationError
 
 from processing.analyzer import AnalysisResult, DeterministicAnalyzer
+from shared import faults, metrics
 from shared.agent_contract import AgentReply, AgentRequest
 from shared.job_store import Job
 from shared.models import Claim
@@ -25,6 +27,30 @@ class AgentCoreAnalyzer:
 
     def analyze(self, claim: Claim, job: Job) -> AnalysisResult:
         expected = self._checker.analyze(claim, job)
+        started = perf_counter()
+        failed = True
+        try:
+            reply = self._checked_reply(claim, job, expected)
+            failed = False
+        finally:
+            waited = round((perf_counter() - started) * 1000)
+            metrics.record(
+                {
+                    "AgentInvocations": 1,
+                    "AgentFailures": int(failed),
+                    "AgentInvocationLatency": waited,
+                },
+                correlation_id=job.correlation_id,
+            )
+        return replace(
+            expected,
+            analyzer="agentcore",
+            agent=reply.analysis,
+            agent_trace_id=reply.trace_id,
+            agent_invocation_ms=waited,
+        )
+
+    def _checked_reply(self, claim: Claim, job: Job, expected: AnalysisResult) -> AgentReply:
         reply = self._ask(job)
         if reply.status != "ok" or reply.analysis is None:
             raise AgentError(reply.error_code or "agent_error")
@@ -38,21 +64,23 @@ class AgentCoreAnalyzer:
         )
         if not agrees:
             raise AgentError("agent_result_mismatch")
-        return replace(
-            expected,
-            analyzer="agentcore",
-            agent=answer,
-            agent_trace_id=reply.trace_id,
-        )
+        return reply
 
     def _ask(self, job: Job) -> AgentReply:
+        attempt = job.processing_attempts + 1
         request = AgentRequest(
             job_id=job.job_id,
             correlation_id=job.correlation_id,
             source_bucket=job.source_bucket,
             source_key=job.source_key,
             source_version_id=job.source_version_id,
+            attempt=attempt,
         )
+        broken = any(
+            faults.active(name, job.source_key, attempt)
+            for name in (faults.AGENT_FAILURE, faults.AGENT_OUTAGE)
+        )
+        endpoint = {"qualifier": "endpoint_that_does_not_exist"} if broken else {}
         with record_span("invoke_agent", correlation_id=job.correlation_id):
             # Tracer adds the current trace header, so the agent continues this trace.
             response = self._client.invoke_agent_runtime(
@@ -60,7 +88,8 @@ class AgentCoreAnalyzer:
                 runtimeSessionId=job.correlation_id,
                 contentType="application/json",
                 accept="application/json",
-                payload=json.dumps(request.model_dump()).encode(),
+                payload=json.dumps(request.model_dump(exclude_defaults=True)).encode(),
+                **endpoint,
             )
             body = response["response"].read()
         try:

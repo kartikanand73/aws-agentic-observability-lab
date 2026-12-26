@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -12,6 +12,30 @@ POWERTOOLS_LAYER_ARN = (
 )
 # CloudWatch Logs accepts only specific retention values.
 ALLOWED_RETENTION_DAYS = frozenset({1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365})
+
+
+@dataclass(frozen=True)
+class AlarmSettings:
+    """Thresholds. Override any of them under `alarms` in cdk.json."""
+
+    ingestion_queue_age_seconds: int = 300
+    # A normal retry waits 720 seconds for the visibility timeout, so this must be higher.
+    processing_queue_age_seconds: int = 1800
+    function_errors: int = 1
+    function_throttles: int = 1
+    agent_failures: int = 1
+    agent_latency_p95_ms: int = 30_000
+    stale_jobs: int = 1
+    jobs_failed: int = 1
+    dynamodb_throttles: int = 1
+    end_to_end_p95_ms: int = 900_000
+    missing_run_periods: int = 3  # five-minute periods without a scheduled run
+
+    def __post_init__(self) -> None:
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if type(value) is not int or value < 1:
+                raise ValueError(f"alarms.{item.name} must be a whole number of 1 or more")
 
 
 @dataclass(frozen=True)
@@ -46,8 +70,17 @@ class EnvConfig:
     agent_idle_seconds: int = 60
     agent_max_lifetime_seconds: int = 900
 
+    # Phase 4: observability
+    alarms: AlarmSettings = field(default_factory=AlarmSettings)
+    reconciler_timeout_seconds: int = 60
+    ingested_wait_seconds: int = 900  # three missed dispatcher runs
+    recovery_grace_seconds: int = 600  # two missed dispatcher runs after a lease ends
+    fault_injection: bool = False
+
     def __post_init__(self) -> None:
         """Recovery is only safe if a lease outlives the work it protects."""
+        if self.fault_injection and self.env_name != "dev":
+            raise ValueError("fault injection is allowed in the dev environment only")
         if self.analyzer not in ("deterministic", "agentcore"):
             raise ValueError("analyzer must be deterministic or agentcore")
         if self.uses_agent and self.agent_timeout_seconds >= self.worker_timeout_seconds:
@@ -62,6 +95,11 @@ class EnvConfig:
             self.processing_visibility_seconds * self.max_receive_count
         ):
             raise ValueError("queued lease must outlast every SQS retry")
+
+    @property
+    def fault_environment(self) -> dict[str, str]:
+        """Absent unless switched on, so the normal deployment has no trace of it."""
+        return {"FAULT_INJECTION": "enabled"} if self.fault_injection else {}
 
     @property
     def uses_agent(self) -> bool:
@@ -111,10 +149,18 @@ def load_config(get_context: Callable[[str], Any]) -> EnvConfig:
         "processing_batch_size": 1,
         "max_jobs_per_run": 50,
     }
+    alarms = get_context("alarms") or {}
+    if unknown := set(alarms) - {item.name for item in fields(AlarmSettings)}:
+        raise ValueError(f"unknown alarm settings: {sorted(unknown)}")
+    faults = str(get_context("fault_injection") or "false").lower()
+    if faults not in ("true", "false"):
+        raise ValueError("fault_injection must be true or false")
     return EnvConfig(
         env_name=env_name,
         log_retention_days=retention,
         claim_review_threshold=threshold,
         analyzer=analyzer,
+        alarms=AlarmSettings(**alarms),
+        fault_injection=faults == "true",
         **(agent_settings if analyzer == "agentcore" else {}),
     )

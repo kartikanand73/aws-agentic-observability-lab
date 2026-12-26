@@ -26,6 +26,7 @@ class AnalysisResult:
     exceeds_threshold: bool
     agent: ClaimAnalysis | None = None
     agent_trace_id: str | None = None
+    agent_invocation_ms: int | None = None
 
     def as_item(self) -> dict[str, Any]:
         item = {k: v for k, v in vars(self).items() if k != "agent" and v is not None}
@@ -42,6 +43,7 @@ class AnalysisResult:
                     "input_tokens",
                     "output_tokens",
                     "notice",
+                    "cost",
                 }
             )
         return item

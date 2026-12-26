@@ -1,14 +1,15 @@
 """Runs one claim through the Strands agent and assembles a checked result."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
 
 from strands import Agent
 from strands.models import BedrockModel, Model
 
 from claims_agent.tools import TOOL_NAMES, ClaimTools, Emit, no_log, percent
 from shared.agent_contract import ClaimAnalysis, ModelFindings
+from shared.model_cost import estimate
 
 DEFAULT_MODEL_ID = "us.amazon.nova-2-lite-v1:0"
 MAX_TURNS = 8
@@ -34,6 +35,15 @@ Rules:
 """
 
 
+@dataclass
+class Usage:
+    """Filled in even when a run fails, because tokens already used are still billed."""
+
+    model_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
 class AgentRunError(Exception):
     """The agent did not produce a usable result. The message is always a static code."""
 
@@ -50,6 +60,7 @@ def analyze_claim_file(
     model_id: str = DEFAULT_MODEL_ID,
     correlation_id: str | None = None,
     emit: Emit = no_log,
+    usage: Usage | None = None,
 ) -> ClaimAnalysis:
     """`load` returns the claim's bytes, so the agent works the same on S3 or a local file."""
     tools = ClaimTools(load, review_limit, emit)
@@ -64,14 +75,21 @@ def analyze_claim_file(
         trace_attributes=attributes,
         callback_handler=None,  # the default handler prints the model's words to stdout
     )
-    run = agent(
-        "Review the claim for this request.",
-        limits={
-            "turns": MAX_TURNS,
-            "total_tokens": MAX_TOTAL_TOKENS,
-            "structured_output_attempts": 2,
-        },
-    )
+    usage = usage or Usage()
+    try:
+        run = agent(
+            "Review the claim for this request.",
+            limits={
+                "turns": MAX_TURNS,
+                "total_tokens": MAX_TOTAL_TOKENS,
+                "structured_output_attempts": 2,
+            },
+        )
+    finally:
+        measured = agent.event_loop_metrics
+        usage.model_calls = measured.cycle_count
+        usage.input_tokens = measured.accumulated_usage["inputTokens"]
+        usage.output_tokens = measured.accumulated_usage["outputTokens"]
     if tools.error:
         raise AgentRunError(tools.error)
     if run.stop_reason.startswith("limit_"):
@@ -81,11 +99,11 @@ def analyze_claim_file(
     findings = run.structured_output
     if not isinstance(findings, ModelFindings):
         raise AgentRunError("no_structured_output")
-    return _assemble(tools, findings, model_id, run.metrics.accumulated_usage)
+    return _assemble(tools, findings, model_id, usage)
 
 
 def _assemble(
-    tools: ClaimTools, findings: ModelFindings, model_id: str, usage: Any
+    tools: ClaimTools, findings: ModelFindings, model_id: str, usage: Usage
 ) -> ClaimAnalysis:
     claim, rules = tools.claim, tools.rules
     if claim is None or rules is None:
@@ -107,6 +125,7 @@ def _assemble(
         investigation_items=items,
         tools_used=tools.used,
         model_id=model_id,
-        input_tokens=usage["inputTokens"],
-        output_tokens=usage["outputTokens"],
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cost=estimate(model_id, usage.input_tokens, usage.output_tokens),
     )

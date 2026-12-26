@@ -7,8 +7,13 @@ import aws_cdk as cdk
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
+from aws_cdk import aws_scheduler as scheduler
 from constructs import Construct
 
+from infra.config import EnvConfig
+from shared.metric_catalog import NAMESPACE
+
+Grant = tuple[str, list[str], str]
 SRC_DIR = str(Path(__file__).resolve().parent.parent / "src")
 
 
@@ -63,9 +68,101 @@ def python_function(
         environment={
             **environment,
             "POWERTOOLS_SERVICE_NAME": name,
+            "POWERTOOLS_METRICS_NAMESPACE": NAMESPACE,
             # Payloads and responses must never reach X-Ray or the logs.
             "POWERTOOLS_TRACER_CAPTURE_RESPONSE": "false",
             "POWERTOOLS_TRACER_CAPTURE_ERROR": "false",
             "POWERTOOLS_LOGGER_LOG_EVENT": "false",
         },
     )
+
+
+def function_with_role(
+    scope: Construct,
+    id_: str,
+    *,
+    config: EnvConfig,
+    suffix: str,
+    description: str,
+    handler: str,
+    layer: lambda_.ILayerVersion,
+    timeout_seconds: int,
+    grants: list[Grant],
+    environment: Mapping[str, str],
+) -> lambda_.Function:
+    """A function with its own log group and a role that has exactly `grants`."""
+    name = f"{config.prefix}-{suffix}"
+    log_group = function_log_group(scope, f"{id_}Logs", name, config.log_retention_days)
+    role = iam.Role(
+        scope,
+        f"{id_}Role",
+        role_name=f"{name}-role",
+        assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
+    )
+    logging: Grant = (
+        "WriteLogs",
+        ["logs:CreateLogStream", "logs:PutLogEvents"],
+        log_group.log_group_arn,
+    )
+    for sid, actions, resource in [*grants, logging]:
+        role.add_to_policy(iam.PolicyStatement(sid=sid, actions=actions, resources=[resource]))
+    return python_function(
+        scope,
+        f"{id_}Function",
+        name=name,
+        description=description,
+        handler=handler,
+        role=role,
+        log_group=log_group,
+        layer=layer,
+        timeout_seconds=timeout_seconds,
+        environment=environment,
+    )
+
+
+def run_on_schedule(
+    scope: Construct,
+    *,
+    schedule_id: str,
+    role_id: str,
+    sid: str,
+    name: str,
+    role_name: str,
+    description: str,
+    function: lambda_.Function,
+    minutes: int,
+) -> str:
+    role = iam.Role(
+        scope,
+        role_id,
+        role_name=role_name,
+        assumed_by=iam.ServicePrincipal(
+            "scheduler.amazonaws.com",
+            conditions={"StringEquals": {"aws:SourceAccount": cdk.Stack.of(scope).account}},
+        ),
+    )
+    role.add_to_policy(
+        iam.PolicyStatement(
+            sid=sid, actions=["lambda:InvokeFunction"], resources=[function.function_arn]
+        )
+    )
+    schedule = scheduler.CfnSchedule(
+        scope,
+        schedule_id,
+        name=name,
+        description=description,
+        schedule_expression=f"rate({minutes} minutes)",
+        flexible_time_window=scheduler.CfnSchedule.FlexibleTimeWindowProperty(mode="OFF"),
+        target=scheduler.CfnSchedule.TargetProperty(
+            arn=function.function_arn,
+            role_arn=role.role_arn,
+            # A late start is pointless once the next one is due.
+            retry_policy=scheduler.CfnSchedule.RetryPolicyProperty(
+                maximum_event_age_in_seconds=minutes * 60 - 60,
+                maximum_retry_attempts=2,
+            ),
+        ),
+    )
+    # Scheduler checks at creation that it may assume the role and use the permission.
+    schedule.node.add_dependency(role)
+    return name

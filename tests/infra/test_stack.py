@@ -22,7 +22,9 @@ def fake_package():
 def build(**context):
     config = load_config(context.get)
     stack = IngestionStack(
-        cdk.App(),
+        # These tests only read the template. Copying the code would add nothing, and on Windows a
+        # virus scanner can lock the copy while CDK renames it.
+        cdk.App(context={"aws:cdk:disable-asset-staging": True}),
         "test",
         config=config,
         agent_package=fake_package(),
@@ -40,7 +42,8 @@ def resources(template, type_, phase=None):
     """Later phases live under their own construct, so their IDs start with its name."""
 
     def phase_of(logical_id):
-        return {"Processing": 2, "Agent": 3}.get(re.match("Processing|Agent|", logical_id)[0], 1)
+        name = re.match("Processing|Agent|Observability|", logical_id)[0]
+        return {"Processing": 2, "Agent": 3, "Observability": 4}.get(name, 1)
 
     return [
         r["Properties"]
@@ -60,14 +63,18 @@ def test_exact_resource_inventory(template):
         "AWS::SQS::Queue": 5,
         "AWS::SQS::QueuePolicy": 5,
         "AWS::DynamoDB::Table": 1,
-        "AWS::Logs::LogGroup": 3,
-        "AWS::IAM::Role": 5,
-        "AWS::IAM::Policy": 5,
+        "AWS::Logs::LogGroup": 4,
+        "AWS::IAM::Role": 7,
+        "AWS::IAM::Policy": 7,
         "AWS::BedrockAgentCore::Runtime": 1,
-        "AWS::Lambda::Function": 3,
+        "AWS::Lambda::Function": 4,
         "AWS::Lambda::EventSourceMapping": 2,
         "AWS::Events::Rule": 1,
-        "AWS::Scheduler::Schedule": 1,
+        "AWS::Scheduler::Schedule": 2,
+        "AWS::SNS::Topic": 1,
+        "AWS::SNS::TopicPolicy": 1,
+        "AWS::CloudWatch::Alarm": 21,
+        "AWS::CloudWatch::Dashboard": 1,
     }
 
 
@@ -170,7 +177,7 @@ def test_function_runtime_and_tracing(template):
 
 def test_log_retention_is_configurable():
     groups = resources(build(log_retention_days=30), "AWS::Logs::LogGroup")
-    assert [group["RetentionInDays"] for group in groups] == [30, 30, 30]
+    assert [group["RetentionInDays"] for group in groups] == [30] * 4
 
 
 @pytest.mark.parametrize(

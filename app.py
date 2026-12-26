@@ -1,13 +1,17 @@
-"""CDK entry point. Phase 1 only."""
+"""CDK entry point."""
 
 import os
+import sys
+from pathlib import Path
 
 import aws_cdk as cdk
 from cdk_nag import AwsSolutionsChecks
 
-from infra.agent import PACKAGE_DIR
-from infra.config import load_config
-from infra.stack import IngestionStack
+# The stack and the functions share the metric catalog.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+from infra.agent import PACKAGE_DIR  # noqa: E402
+from infra.config import load_config  # noqa: E402
+from infra.stack import IngestionStack  # noqa: E402
 
 app = cdk.App()
 config = load_config(app.node.try_get_context)

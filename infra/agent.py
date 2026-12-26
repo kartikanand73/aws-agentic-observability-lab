@@ -10,6 +10,7 @@ from aws_cdk import aws_s3_assets as assets
 from constructs import Construct
 
 from infra.config import EnvConfig
+from shared.metric_catalog import NAMESPACE
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "build" / "agent"
 MODEL = "amazon.nova-2-lite-v1:0"
@@ -64,6 +65,11 @@ class ClaimAgent(Construct):
                 "UNIFIED_TRACES_DESTINATION_ENABLED": "false",
                 "OTEL_SEMCONV_STABILITY_OPT_IN": "gen_ai_unredacted_attributes=",
                 "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "false",
+                # Strands labels its own metrics with an ID per tool call and per turn, which
+                # creates new billed metrics for every claim. shared.metrics replaces them.
+                "OTEL_METRICS_EXPORTER": "none",
+                "POWERTOOLS_METRICS_NAMESPACE": NAMESPACE,
+                **config.fault_environment,
             },
         )
         # The runtime is validated at creation, so its permissions must exist first.

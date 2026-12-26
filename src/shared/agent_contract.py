@@ -5,6 +5,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from shared.model_cost import ModelCost
+
 
 class AgentRequest(BaseModel):
     """Identity and location only, never claim content."""
@@ -16,6 +18,7 @@ class AgentRequest(BaseModel):
     source_bucket: str = Field(min_length=3)
     source_key: str = Field(pattern=r"^claims/incoming/.+\.json$")
     source_version_id: str = Field(min_length=1)
+    attempt: int = Field(default=1, ge=1)
 
 
 class PolicyRule(BaseModel):
@@ -54,6 +57,7 @@ class ClaimAnalysis(BaseModel):
     model_id: str
     input_tokens: int
     output_tokens: int
+    cost: ModelCost | None = None
     notice: str = "Synthetic data. This is not an insurance coverage decision."
 
 

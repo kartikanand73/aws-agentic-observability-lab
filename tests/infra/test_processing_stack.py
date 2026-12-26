@@ -68,7 +68,7 @@ def test_scheduler_can_only_invoke_the_dispatcher(template):
 
 
 def test_schedule_runs_every_five_minutes(template):
-    [schedule] = resources(template, "AWS::Scheduler::Schedule")
+    [schedule] = resources(template, "AWS::Scheduler::Schedule", phase=2)
     assert schedule["Name"] == "ai-obs-dev-dispatch"
     assert schedule["ScheduleExpression"] == "rate(5 minutes)"
 

@@ -112,6 +112,40 @@ fields @timestamp, correlation_id, error_code, duration_ms
 | sort @timestamp desc
 ```
 
+## Operations (Phase 4)
+
+**Stale jobs found by the reconciler** (log group `ai-obs-dev-reconciler`)
+
+```text
+fields @timestamp, correlation_id, current_status, condition, recovery, overdue_seconds
+| filter event = "stale_job_detected"
+| sort @timestamp desc
+```
+
+**Model cost by claim, failed attempts included** (agent's log group)
+
+```text
+filter event in ["agent_completed", "agent_failed"]
+| stats sum(estimated_model_cost_usd) as usd, count(*) as runs, sum(input_tokens) as input by correlation_id
+| sort usd desc
+```
+
+**Failed jobs and why** (dispatcher and processor log groups)
+
+```text
+fields @timestamp, correlation_id, failure_code, receive_count
+| filter event = "job_failed"
+| sort @timestamp desc
+```
+
+**Which claims are behind a failure count** (processor log group)
+
+```text
+filter AgentFailures.0 > 0
+| fields @timestamp, correlation_id
+| sort @timestamp desc
+```
+
 ## Ingestion only (Phase 1)
 
 Log group: `/aws/lambda/ai-obs-dev-ingestion`

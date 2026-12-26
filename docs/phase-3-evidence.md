@@ -43,7 +43,7 @@ and `aws/spans`.
 | Model tokens | None | About 6,150 in, 140 out |
 | Model cost | None | About $0.0024 |
 
-The cost uses third-party listings of Nova 2 Lite's price ($0.33 and $2.75 per million tokens). It
+The cost uses $0.33 and $2.75 per million tokens, confirmed in Phase 4 with the AWS Price List API. It
 does not include AgentCore Runtime, which is billed separately and was not measured.
 
 ## One claim, one trace

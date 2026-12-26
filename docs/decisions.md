@@ -115,3 +115,35 @@ the result is saved pays for a second call. Tools are read-only, so nothing else
 data.
 
 **31. An on/off switch.** Set `analyzer` to `deterministic` and deploy to return to Phase 2 behavior.
+
+## Phase 4 (accepted 2026-12-25)
+
+**32. The reconciler only reports.** Leases already recover jobs. A second component changing the same jobs
+would create races that decision 12 removed. *Consequence:* its value is the question nobody else asks:
+is recovery happening?
+
+**33. One stale check is not an alarm; two are.** A crashed job is expected to look stale once, until the
+next dispatcher run. Alarming on that would teach people to ignore it.
+
+**34. Someone must notice silence.** Errors can't be counted if nothing runs. The two `not-running` alarms are
+the only ones that treat missing data as a problem. They count silence as zero with `FILL`: CloudWatch looks
+back over five periods when data is missing, so old healthy points kept the first version quiet too long.
+
+**35. A metric has one publisher and one meaning.** `src/shared/metric_catalog.py` defines them, and the
+dashboard, alarms, tests and docs use it. Asking for a metric from the wrong service fails the build.
+
+**36. A metric must never fail a claim.** Errors while publishing are logged and ignored.
+
+**37. `FAILED` stays final; replay makes a new job.** Reopening a failed job would erase the evidence and
+need new transitions. A copy goes through the normal pipeline and links back.
+
+**38. Faults are chosen by folder, behind a switch.** Three things must be true: the environment is `dev`,
+the stack was deployed with `--fault-injection`, and the claim is under `claims/incoming/fault/`. Where
+possible a fault causes a real AWS error, not a simulated one.
+
+**39. No price is better than a wrong price.** A model without a verified price gets no cost figure.
+
+**40. Keep the X-Ray SDK for now.** See the evaluation in [tracing.md](tracing.md).
+
+**41. Alert subscriptions live outside CDK.** An email address doesn't belong in the repository, and a
+deployment must not silently remove someone's alerts.

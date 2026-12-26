@@ -1,6 +1,7 @@
 # Tracing and correlation
 
-Active tracing is on for all three functions. One claim normally produces **three separate traces**:
+Active tracing is on for all four functions. The reconciler has its own short trace every five
+minutes, with a `stale_job` span for each stale job. One claim normally produces **three separate traces**:
 
 | Function | Main span | Spans inside it |
 |---|---|---|
@@ -87,6 +88,28 @@ If it says `XRay`, use this filter in the X-Ray console instead:
 ```text
 annotation.correlation_id = "<id>"
 ```
+
+## Moving the Lambda functions to OpenTelemetry
+
+The X-Ray SDK leaves support on 2027-02-25. The agent already uses OpenTelemetry. This is the evaluation
+for the four Lambda functions.
+
+| Question | X-Ray SDK (now) | OpenTelemetry (AWS distribution) | Tested here |
+|---|---|---|---|
+| Trace header on SQS sends | Yes | Yes, the same `X-Amzn-Trace-Id` header | X-Ray live; OpenTelemetry on a local request |
+| Trace header on AgentCore calls | Yes | Yes, the same header | X-Ray live; OpenTelemetry on a local request |
+| Worker's trace linked to the dispatcher's | Yes, automatic | Not verified | X-Ray live only |
+| Custom links, such as worker to ingestion | No | Yes | No |
+| Code to change | None | `src/shared/tracing.py`, the layer and one setting per function | No |
+| Extra layer and start-up time | None | Yes, not measured | No |
+
+**Recommendation: keep the X-Ray SDK now, and migrate before 2027-02-25.** Sending works the same, but the
+receiving side inside Lambda has not been shown to keep the link and the span tree. Removing working
+tracing before that is demonstrated would be a step back.
+
+**Suggested order:** move the reconciler first, since no claim depends on it. Then the dispatcher and worker
+together, and accept the change only if `scripts.integration_test_phase3` and the two "trace context" checks
+in `scripts.failure_experiments` still pass. Ingestion goes last. Compare cold starts before and after.
 
 ## Limits
 

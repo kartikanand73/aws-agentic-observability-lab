@@ -302,3 +302,59 @@ def test_traces_are_redacted(lab, monkeypatch):
     assert {"execute_tool read_claim", "execute_tool check_policy_rules"} <= {s.name for s in spans}
     for secret in SECRETS:
         assert secret not in text
+
+
+# Phase 4: agent metrics, cost and injected faults
+
+
+def metric_sums(text):
+    totals = {}
+    for line in text.splitlines():
+        if line.startswith('{"_aws"'):
+            entry = json.loads(line)
+            for metric in entry["_aws"]["CloudWatchMetrics"][0]["Metrics"]:
+                name = metric["Name"]
+                key = f"{name}/{entry['tool']}" if "tool" in entry else name
+                totals[key] = totals.get(key, 0) + sum(entry[name])
+    return totals
+
+
+def test_agent_publishes_calls_tokens_and_cost(lab, capsys, monkeypatch):
+    monkeypatch.setattr(entrypoint, "MODEL_ID", "us.amazon.nova-2-lite-v1:0")
+    response = call(lab[0])
+    sums = metric_sums(capsys.readouterr().out)
+    assert sums["ModelCalls"] == 4
+    assert (sums["AgentInputTokens"], sums["AgentOutputTokens"]) == (400, 40)
+    assert sums["EstimatedModelCost"] == pytest.approx(0.000242)
+    assert {k: v for k, v in sums.items() if "/" in k} == {f"ToolCalls/{t}": 1 for t in ALL_TOOLS}
+    assert response["analysis"]["cost"]["estimated_model_cost_usd"] == "0.000242"
+
+
+def test_failed_run_still_reports_the_tokens_it_used(lab, capsys):
+    request, stream = lab
+    assert call(request | {"source_version_id": "missing"})["status"] == "error"
+    sums = metric_sums(capsys.readouterr().out)
+    assert sums["AgentInputTokens"] > 0
+    assert sums["ToolFailures/read_claim"] >= 1
+    assert "EstimatedModelCost" in sums
+    [failed] = [json.loads(x) for x in stream.getvalue().splitlines() if '"agent_failed"' in x]
+    assert failed["input_tokens"] == sums["AgentInputTokens"]
+
+
+def test_agent_faults_need_the_switch(lab, monkeypatch):
+    request, _ = lab
+    s3 = entrypoint.get_s3()
+    for name in ("tool-failure", "invalid-response"):
+        key = f"claims/incoming/fault/{name}/claim.json"
+        version = s3.put_object(Bucket="claims", Key=key, Body=claim_bytes(HOSPITAL))["VersionId"]
+        change = {"source_key": key, "source_version_id": version}
+        assert call(request | change)["analysis"]["total_charge_amount"] == "21064.37"
+        monkeypatch.setenv("FAULT_INJECTION", "enabled")
+        broken = call(request | change)
+        if name == "tool-failure":
+            assert broken["error_code"] == "claim_unavailable"
+        else:
+            assert broken["analysis"]["total_charge_amount"] == "21065.37"
+        retried = call(request | change | {"attempt": 2})
+        assert retried["analysis"]["total_charge_amount"] == "21064.37"
+        monkeypatch.delenv("FAULT_INJECTION")

@@ -1,6 +1,7 @@
 """Turns one S3 event into at most one job."""
 
 import hashlib
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ from pydantic import ValidationError
 from ingestion.repository import JobRepository
 from shared.lifecycle import JobStatus
 from shared.models import Claim, S3ObjectCreatedEvent, safe_errors
+from shared.structured_logging import elapsed_ms
 
 
 @dataclass(frozen=True)
@@ -18,6 +20,12 @@ class Outcome:
     status: JobStatus
     created: bool
     errors: list[dict[str, str]]
+    latency_ms: int = 0
+    replay_of: str | None = None
+
+
+# scripts/replay_job.py copies a failed claim here, so the new job points back to the old one.
+_REPLAY_KEY = re.compile(r"^claims/incoming/replay/([0-9a-f-]{36})/")
 
 
 def _utc_now() -> datetime:
@@ -65,6 +73,9 @@ class IngestionService:
         }
         if trace_id:
             item["trace_id"] = trace_id
+        replay = _REPLAY_KEY.match(obj.key)
+        if replay:
+            item["replay_of"] = replay[1]
 
         errors: list[dict[str, str]] = []
         if obj.size > self._max_object_bytes:
@@ -88,7 +99,9 @@ class IngestionService:
         item["status"] = status.value
         if errors:
             item["validation_errors"] = errors
-        return Outcome(status, self._repository.create_if_absent(item), errors)
+        created = self._repository.create_if_absent(item)
+        latency = max(0, elapsed_ms(event.time, self._now()))
+        return Outcome(status, created, errors, latency, item.get("replay_of"))
 
     def _read(self, event: S3ObjectCreatedEvent) -> bytes:
         response = self._s3.get_object(

@@ -2,6 +2,7 @@
 
 Phase 2 (infra/processing.py) adds the scheduled dispatcher and the processing worker.
 Phase 3 (infra/agent.py) adds the agent the worker calls.
+Phase 4 (infra/observability.py) adds the reconciler, dashboard, alarms and SNS topic.
 """
 
 from pathlib import Path
@@ -21,6 +22,7 @@ from constructs import Construct
 from infra.agent import ClaimAgent
 from infra.config import POWERTOOLS_LAYER_ARN, EnvConfig
 from infra.functions import function_log_group, python_function
+from infra.observability import Observability
 from infra.processing import INDEX_ATTRIBUTES, STATUS_INDEX, ProcessingPipeline
 
 
@@ -73,6 +75,24 @@ class IngestionStack(cdk.Stack):
             agent_runtime_arn=agent.runtime_arn,
         )
 
+        observability = Observability(
+            self,
+            "Observability",
+            config=config,
+            table=table,
+            layer=self.powertools_layer,
+            ingestion=function,
+            dispatcher=processing.dispatcher,
+            worker=processing.worker,
+            queues={"ingestion": queue, "processing": processing.queue},
+            dead_letter_queues={
+                "ingestion": dlq,
+                "events": events_dlq,
+                "processing": processing.dlq,
+            },
+            agent_runtime_arn=agent.runtime_arn,
+        )
+
         for name, value in {
             "BucketName": bucket.bucket_name,
             "QueueUrl": queue.queue_url,
@@ -84,6 +104,7 @@ class IngestionStack(cdk.Stack):
             "RuleName": rule.rule_name,
             **processing.outputs,
             **agent.outputs,
+            **observability.outputs,
         }.items():
             cdk.CfnOutput(self, name, value=value)
 

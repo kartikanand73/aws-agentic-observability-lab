@@ -13,6 +13,7 @@ from typing import Any
 from aws_lambda_powertools import Logger
 from botocore.exceptions import BotoCoreError, ClientError
 
+from shared import faults, metrics
 from shared.job_store import Job, JobStore
 from shared.lifecycle import LEASED, JobStatus
 from shared.messages import ProcessingMessage
@@ -107,6 +108,7 @@ class DispatchService:
             new_status=JobStatus.FAILED.value,
             failure_code="recovery_attempts_exhausted",
         )
+        metrics.record({"JobsFailed": 1}, correlation_id=job.correlation_id)
         return "exhausted"
 
     def _claim_lost(self, found: Job | None, emit: Emit) -> str:
@@ -142,13 +144,22 @@ class DispatchService:
             new_status=JobStatus.DISPATCHING.value,
             scheduling_wait_ms=elapsed_ms(job.created_at, claimed_at),
         )
+        if recovering:
+            metrics.record({"JobsRecovered": 1}, correlation_id=job.correlation_id)
+        elif job.dispatch_attempts == 0:
+            metrics.record(
+                {"SchedulingWaitTime": elapsed_ms(job.created_at, claimed_at)},
+                correlation_id=job.correlation_id,
+            )
 
         try:
             with record_span("publish_job"):
                 message_id = self._publish(job)
         except (ClientError, BotoCoreError) as error:
+            metrics.record({"PublishFailures": 1}, correlation_id=job.correlation_id)
             return self._publish_failed(job, token, error, emit)
         emit("job_published", sqs_message_id=message_id)
+        metrics.record({"JobsDispatched": 1}, correlation_id=job.correlation_id)
         return self._confirm(job, token, message_id, emit)
 
     def _publish(self, job: Job) -> str:
@@ -161,9 +172,10 @@ class DispatchService:
             source_key=job.source_key,
             source_version_id=job.source_version_id,
         )
-        response = self._sqs.send_message(
-            QueueUrl=self._queue_url, MessageBody=message.model_dump_json()
-        )
+        body = message.model_dump_json()
+        if faults.active(faults.PUBLISH_FAILURE, job.source_key, job.dispatch_attempts + 1):
+            body = ""  # SQS refuses an empty message, so this is a real error from AWS
+        response = self._sqs.send_message(QueueUrl=self._queue_url, MessageBody=body)
         return str(response["MessageId"])
 
     def _publish_failed(self, job: Job, token: str, error: Exception, emit: Emit) -> str:

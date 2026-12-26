@@ -1,0 +1,12 @@
+{
+  "us.amazon.nova-2-lite-v1:0": {
+    "input_usd_per_million": "0.33",
+    "output_usd_per_million": "2.75",
+    "source_region": "us-east-1",
+    "inference_profile": "us (runs in us-east-1, us-east-2 or us-west-2)",
+    "service_tier": "standard",
+    "pricing_source": "AWS Price List API: AmazonBedrock, USE1-Nova2.0Lite-input-tokens and USE1-Nova2.0Lite-output-tokens",
+    "effective_date": "2026-12-01",
+    "verified_on": "2026-12-25"
+  }
+}

@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from ingestion.repository import JobRepository
 from ingestion.service import IngestionService
+from shared import metrics
 from shared.correlation import correlation_id_for_message, correlation_id_for_object
 from shared.models import S3ObjectCreatedEvent, safe_errors
 from shared.structured_logging import get_logger, log_context
@@ -92,7 +93,14 @@ def process_record(record: SQSRecord) -> None:
             raise
         if not outcome.created:
             emit("duplicate_event")
-        elif outcome.errors:
+            metrics.record({"DuplicateEvents": 1}, correlation_id=correlation_id)
+            return
+        result = "ClaimsRejected" if outcome.errors else "ClaimsIngested"
+        metrics.record(
+            {"ClaimsReceived": 1, result: 1, "IngestionLatency": outcome.latency_ms},
+            correlation_id=correlation_id,
+        )
+        if outcome.errors:
             emit(
                 "claim_rejected",
                 level="warning",
@@ -105,6 +113,7 @@ def process_record(record: SQSRecord) -> None:
                 "claim_ingested",
                 status=outcome.status.value,
                 new_status=outcome.status.value,
+                **({"replay_of": outcome.replay_of} if outcome.replay_of else {}),
             )
 
 

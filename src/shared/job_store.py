@@ -40,6 +40,7 @@ class Job:
     dispatch_attempts: int
     processing_attempts: int
     recovery_attempts: int
+    lease_expires_at: int | None = None
 
     @classmethod
     def from_item(cls, item: Mapping[str, Any]) -> "Job":
@@ -58,6 +59,7 @@ class Job:
             dispatch_attempts=int(item.get("dispatch_attempts", 0)),
             processing_attempts=int(item.get("processing_attempts", 0)),
             recovery_attempts=int(item.get("recovery_attempts", 0)),
+            lease_expires_at=int(item["lease_expires_at"]) if "lease_expires_at" in item else None,
         )
 
 

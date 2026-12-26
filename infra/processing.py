@@ -2,15 +2,13 @@
 
 import aws_cdk as cdk
 from aws_cdk import aws_dynamodb as dynamodb
-from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_s3 as s3
-from aws_cdk import aws_scheduler as scheduler
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
 from infra.config import EnvConfig
-from infra.functions import function_log_group, python_function
+from infra.functions import Grant, function_with_role, run_on_schedule
 
 STATUS_INDEX = "status-created-at-index"
 # Everything shared.job_store.Job needs, so the dispatcher never reads the table itself.
@@ -29,8 +27,6 @@ INDEX_ATTRIBUTES = [
     "recovery_attempts",
 ]
 
-Grant = tuple[str, list[str], str]
-
 
 class ProcessingPipeline(Construct):
     def __init__(
@@ -46,16 +42,19 @@ class ProcessingPipeline(Construct):
     ) -> None:
         super().__init__(scope, id_)
         self._config = config
-        self._layer = layer
-        self._common_environment = {
+        common_environment = {
             "TABLE_NAME": table.table_name,
             "ENVIRONMENT": config.env_name,
             "QUEUED_LEASE_SECONDS": str(config.queued_lease_seconds),
+            **config.fault_environment,
         }
         queue, dlq = self._queues()
 
-        dispatcher = self._function(
+        dispatcher = function_with_role(
+            self,
             "Dispatcher",
+            config=config,
+            layer=layer,
             suffix="dispatcher",
             description="Queues waiting jobs and recovers abandoned ones",
             handler="dispatcher.handler.handler",
@@ -66,6 +65,7 @@ class ProcessingPipeline(Construct):
                 ("PublishJobs", ["sqs:SendMessage"], queue.queue_arn),
             ],
             environment={
+                **common_environment,
                 "STATUS_INDEX_NAME": STATUS_INDEX,
                 "PROCESSING_QUEUE_URL": queue.queue_url,
                 "DISPATCH_LEASE_SECONDS": str(config.dispatch_lease_seconds),
@@ -100,14 +100,17 @@ class ProcessingPipeline(Construct):
                 "AGENT_RUNTIME_ARN": agent_runtime_arn,
                 "AGENT_TIMEOUT_SECONDS": str(config.agent_timeout_seconds),
             }
-        worker = self._function(
+        worker = function_with_role(
+            self,
             "Processor",
+            config=config,
+            layer=layer,
             suffix="processor",
             description="Analyzes one claim per job and commits a single result",
             handler="processing.handler.handler",
             timeout_seconds=config.worker_timeout_seconds,
             grants=worker_grants,
-            environment=worker_environment,
+            environment={**common_environment, **worker_environment},
         )
         lambda_.EventSourceMapping(
             self,
@@ -118,9 +121,21 @@ class ProcessingPipeline(Construct):
             max_concurrency=config.max_concurrency,
             report_batch_item_failures=True,
         )
-        schedule_name = self._schedule(dispatcher)
+        schedule_name = run_on_schedule(
+            self,
+            schedule_id="DispatchSchedule",
+            role_id="SchedulerRole",
+            sid="InvokeDispatcher",
+            name=f"{config.prefix}-dispatch",
+            role_name=f"{config.prefix}-scheduler-role",
+            description="Starts the dispatcher",
+            function=dispatcher,
+            minutes=config.schedule_minutes,
+        )
         self._acknowledge_findings(bucket, dispatcher, worker)
 
+        self.queue, self.dlq = queue, dlq
+        self.dispatcher, self.worker = dispatcher, worker
         self.outputs = {
             "ProcessingQueueUrl": queue.queue_url,
             "ProcessingDlqUrl": dlq.queue_url,
@@ -152,84 +167,6 @@ class ProcessingPipeline(Construct):
             ),
         )
         return queue, dlq
-
-    def _function(
-        self,
-        id_: str,
-        *,
-        suffix: str,
-        description: str,
-        handler: str,
-        timeout_seconds: int,
-        grants: list[Grant],
-        environment: dict[str, str],
-    ) -> lambda_.Function:
-        name = f"{self._config.prefix}-{suffix}"
-        log_group = function_log_group(self, f"{id_}Logs", name, self._config.log_retention_days)
-        role = iam.Role(
-            self,
-            f"{id_}Role",
-            role_name=f"{name}-role",
-            assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
-        )
-        logging: Grant = (
-            "WriteLogs",
-            ["logs:CreateLogStream", "logs:PutLogEvents"],
-            log_group.log_group_arn,
-        )
-        for sid, actions, resource in [*grants, logging]:
-            role.add_to_policy(iam.PolicyStatement(sid=sid, actions=actions, resources=[resource]))
-        return python_function(
-            self,
-            f"{id_}Function",
-            name=name,
-            description=description,
-            handler=handler,
-            role=role,
-            log_group=log_group,
-            layer=self._layer,
-            timeout_seconds=timeout_seconds,
-            environment={**self._common_environment, **environment},
-        )
-
-    def _schedule(self, dispatcher: lambda_.Function) -> str:
-        name = f"{self._config.prefix}-dispatch"
-        role = iam.Role(
-            self,
-            "SchedulerRole",
-            role_name=f"{self._config.prefix}-scheduler-role",
-            assumed_by=iam.ServicePrincipal(
-                "scheduler.amazonaws.com",
-                conditions={"StringEquals": {"aws:SourceAccount": cdk.Stack.of(self).account}},
-            ),
-        )
-        role.add_to_policy(
-            iam.PolicyStatement(
-                sid="InvokeDispatcher",
-                actions=["lambda:InvokeFunction"],
-                resources=[dispatcher.function_arn],
-            )
-        )
-        schedule = scheduler.CfnSchedule(
-            self,
-            "DispatchSchedule",
-            name=name,
-            description="Starts the dispatcher",
-            schedule_expression=f"rate({self._config.schedule_minutes} minutes)",
-            flexible_time_window=scheduler.CfnSchedule.FlexibleTimeWindowProperty(mode="OFF"),
-            target=scheduler.CfnSchedule.TargetProperty(
-                arn=dispatcher.function_arn,
-                role_arn=role.role_arn,
-                # A late start is pointless once the next one is due.
-                retry_policy=scheduler.CfnSchedule.RetryPolicyProperty(
-                    maximum_event_age_in_seconds=self._config.schedule_minutes * 60 - 60,
-                    maximum_retry_attempts=2,
-                ),
-            ),
-        )
-        # Scheduler checks at creation that it may assume the role and use the permission.
-        schedule.node.add_dependency(role)
-        return name
 
     def _acknowledge_findings(
         self, bucket: s3.Bucket, dispatcher: lambda_.Function, worker: lambda_.Function

@@ -14,7 +14,7 @@ from scripts._common import REGION, cdk, connect, outputs, parser, stack_name
 
 
 def main() -> None:
-    cli = parser("Deploy the Phase 1 stack")
+    cli = parser("Deploy the stack")
     cli.add_argument("--log-retention-days", type=int, default=14)
     cli.add_argument("--diff-only", action="store_true", help="show changes, deploy nothing")
     cli.add_argument("--bootstrap", action="store_true", help="run cdk bootstrap if it is missing")
@@ -24,6 +24,11 @@ def main() -> None:
         choices=["deterministic", "agentcore"],
         default="agentcore",
         help="who analyzes claims: plain arithmetic, or the agent",
+    )
+    cli.add_argument(
+        "--fault-injection",
+        action="store_true",
+        help="allow the deliberate failures in src/shared/faults.py (dev only)",
     )
     args = cli.parse_args()
     session, account = connect(args)
@@ -42,6 +47,7 @@ def main() -> None:
         "-c", f"env={args.env}",
         "-c", f"log_retention_days={args.log_retention_days}",
         "-c", f"analyzer={args.analyzer}",
+        "-c", f"fault_injection={str(args.fault_injection).lower()}",
     ]  # fmt: skip
     name = stack_name(args.env)
     if args.diff_only:
