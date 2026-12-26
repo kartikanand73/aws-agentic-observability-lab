@@ -15,7 +15,7 @@ from typing import Any
 
 from boto3.dynamodb.conditions import Attr, ConditionExpressionBuilder
 
-from shared.tracing import current_trace_id
+from shared.trace_context import current_trace_id
 
 RETENTION_DAYS = 30
 

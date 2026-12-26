@@ -15,16 +15,19 @@ work. The worker's trace header goes with the call, and the agent's spans join t
 ```text
 process_job                                  worker
   invoke_agent                               worker, waiting
-    POST /invocations                        AgentCore
-      invoke_agent claims-analysis-agent     the Strands agent
-        chat                                 one per model call
-        execute_tool read_claim
-        execute_tool analyze_claim
-        execute_tool check_policy_rules
+POST /invocations                            AgentCore, same trace
+  invoke_agent claims-analysis-agent         the Strands agent
+    chat                                     one per model call
+    execute_tool read_claim
+    execute_tool analyze_claim
+    execute_tool check_policy_rules
 ```
 
-The Lambda functions use the X-Ray SDK and the agent uses OpenTelemetry (ADOT). They meet in
-`aws/spans` because both understand the same trace header.
+`POST /invocations` starts a separate branch because AgentCore adds a span of its own in between and does
+not publish it. This was the same with the X-Ray SDK.
+
+All four functions and the agent use OpenTelemetry, from the AWS Distro for OpenTelemetry (ADOT). Lambda's own
+spans join them in `aws/spans`, because everything understands the same trace header.
 
 The traces of the three functions are not joined into one, because the work is not continuous: a job waits up to five minutes in
 DynamoDB, and a new schedule event, unrelated to the upload, starts the next step. Reusing the old
@@ -32,7 +35,7 @@ trace ID would show a false five-minute operation.
 
 ## What AWS does and what this application does
 
-| Automatic (Lambda, SQS, Powertools) | Explicit (our code) |
+| Automatic (Lambda, SQS, ADOT layer) | Explicit (our code) |
 |---|---|
 | Starts a trace for each invocation | Computes the correlation ID at ingestion and carries it in the job and message |
 | Times each AWS SDK call | Names the business spans above |
@@ -45,8 +48,21 @@ context. Only the saved IDs connect ingestion to dispatch.
 
 **Across SQS**, the worker gets its own trace, linked to the dispatcher's. In the live test all 35
 worker starts received the dispatcher's trace ID this way, and AWS marked the worker segments
-`linking: true`. The X-Ray SDK used here has no API for adding custom links, so ingestion is
-connected by annotation instead. OpenTelemetry supports custom span links.
+`linking: true`.
+
+**Span links show the order without joining the traces.** Ingestion saves its position in the trace on the
+job, and the dispatcher sends its own in the message, both in W3C `traceparent` form:
+
+```text
+ingestion trace  <--ingested_by--  dispatch_job  <--dispatched_by--  process_job
+       ^------------------------ingested_by---------------------------|
+```
+
+See any claim's traces and links as a tree:
+
+```sh
+uv run python -m scripts.trace_tree --claim <correlation id>
+```
 
 ## Finding the traces
 
@@ -89,27 +105,29 @@ If it says `XRay`, use this filter in the X-Ray console instead:
 annotation.correlation_id = "<id>"
 ```
 
-## Moving the Lambda functions to OpenTelemetry
+## How the Lambda functions use OpenTelemetry
 
-The X-Ray SDK leaves support on 2027-02-25. The agent already uses OpenTelemetry. This is the evaluation
-for the four Lambda functions.
+The X-Ray SDK leaves support on 2027-02-25, so all four functions moved to OpenTelemetry on 2026-12-26: the
+reconciler first, then the dispatcher and worker together, then ingestion. Results are in
+[phase-5-evidence.md](phase-5-evidence.md#opentelemetry).
 
-| Question | X-Ray SDK (now) | OpenTelemetry (AWS distribution) | Tested here |
-|---|---|---|---|
-| Trace header on SQS sends | Yes | Yes, the same `X-Amzn-Trace-Id` header | X-Ray live; OpenTelemetry on a local request |
-| Trace header on AgentCore calls | Yes | Yes, the same header | X-Ray live; OpenTelemetry on a local request |
-| Worker's trace linked to the dispatcher's | Yes, automatic | Not verified | X-Ray live only |
-| Custom links, such as worker to ingestion | No | Yes | No |
-| Code to change | None | `src/shared/tracing.py`, the layer and one setting per function | No |
-| Extra layer and start-up time | None | Yes, not measured | No |
+- **One module:** business code uses only `src/shared/tracing.py`. `TRACING_BACKEND` picks the library, and only
+  that one is loaded, so nothing is recorded twice.
+- **Two start modes:** fast start for ingestion and the reconciler. The dispatcher and worker need span links, which
+  fast start drops without any error, so they load the full library.
+- **Trace header:** the AWS SDK for Python writes its own header first, with the position of the whole function, and
+  OpenTelemetry then leaves it alone. `tracing_otel.py` sets the right one before that happens.
+- **Access keys:** ADOT records the ID of the temporary access key on AWS calls. `AWS_REDACT_SPAN_ATTRIBUTES` hides
+  it in the functions and the agent. Agent traces from before 2026-12-26 still contain it until they expire. It is
+  not the secret key.
+- **Errors:** spans keep the error type only, never its text.
 
-**Recommendation: keep the X-Ray SDK now, and migrate before 2027-02-25.** Sending works the same, but the
-receiving side inside Lambda has not been shown to keep the link and the span tree. Removing working
-tracing before that is demonstrated would be a step back.
+**To go back** to the X-Ray SDK for some or all functions, list the ones that should stay on OpenTelemetry:
 
-**Suggested order:** move the reconciler first, since no claim depends on it. Then the dispatcher and worker
-together, and accept the change only if `scripts.integration_test_phase3` and the two "trace context" checks
-in `scripts.failure_experiments` still pass. Ingestion goes last. Compare cold starts before and after.
+```sh
+uv run python -m scripts.deploy --otel none
+uv run python -m scripts.deploy --otel reconciler,ingestion
+```
 
 ## Limits
 
@@ -125,7 +143,7 @@ detail but has gaps:
    Earlier attempts are in the logs, under the same correlation ID.
 4. **Traces are sampled.** Some claims will have none, and Lambda does not let you configure the
    sampling rate per function. Logs are not sampled. An error during a span is recorded in the trace
-   with its exception, which never contains claim values.
+   with the error type only.
 5. **S3, EventBridge and SQS wait time is not in the Lambda trace.** Use the
    `scheduling_wait_ms` and `queue_wait_ms` log fields.
 6. **The X-Ray SDK is near end of support** (2027-02-25). See decision 8.

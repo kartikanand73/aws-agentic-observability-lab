@@ -175,6 +175,19 @@ def test_function_runtime_and_tracing(template):
     assert function["TracingConfig"] == {"Mode": "Active"}
 
 
+def test_tracing_library_is_chosen_per_function():
+    def settings(template):
+        return {
+            f["FunctionName"]: (f["Environment"]["Variables"]["TRACING_BACKEND"], len(f["Layers"]))
+            for f in resources(template, "AWS::Lambda::Function")
+        }
+
+    assert set(settings(build()).values()) == {("otel", 2)}
+    first = settings(build(otel_functions=("reconciler",)))
+    assert first.pop("ai-obs-dev-reconciler") == ("otel", 2)
+    assert set(first.values()) == {("xray", 1)}
+
+
 def test_log_retention_is_configurable():
     groups = resources(build(log_retention_days=30), "AWS::Logs::LogGroup")
     assert [group["RetentionInDays"] for group in groups] == [30] * 4
@@ -188,6 +201,7 @@ def test_log_retention_is_configurable():
         {"claim_review_threshold": "lots"},
         {"claim_review_threshold": "-1"},
         {"analyzer": "magic"},
+        {"otel_functions": "reconciler,typo"},
     ],
 )
 def test_bad_configuration_is_refused(bad):

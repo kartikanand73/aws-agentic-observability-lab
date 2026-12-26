@@ -9,7 +9,7 @@ from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_assets as assets
 from constructs import Construct
 
-from infra.config import EnvConfig
+from infra.config import REDACTED_ATTRIBUTE, EnvConfig
 from shared.metric_catalog import NAMESPACE
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "build" / "agent"
@@ -68,6 +68,7 @@ class ClaimAgent(Construct):
                 # Strands labels its own metrics with an ID per tool call and per turn, which
                 # creates new billed metrics for every claim. shared.metrics replaces them.
                 "OTEL_METRICS_EXPORTER": "none",
+                "AWS_REDACT_SPAN_ATTRIBUTES": REDACTED_ATTRIBUTE,
                 "POWERTOOLS_METRICS_NAMESPACE": NAMESPACE,
                 **config.fault_environment,
             },

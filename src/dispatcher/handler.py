@@ -13,7 +13,7 @@ from dispatcher.service import DispatchService, DispatchSettings
 from shared.audit import audit_log_from_env
 from shared.job_store import JobStore
 from shared.structured_logging import get_logger
-from shared.tracing import tracer
+from shared.tracing import trace_handler
 
 logger = get_logger()
 STOP_BEFORE_TIMEOUT_MS = 10_000
@@ -43,7 +43,7 @@ def get_service() -> DispatchService:
 
 
 @logger.inject_lambda_context(clear_state=True)
-@tracer.capture_lambda_handler(capture_response=False, capture_error=False)
+@trace_handler
 def handler(event: dict[str, Any], context: LambdaContext) -> dict[str, int]:
     started = perf_counter()
 

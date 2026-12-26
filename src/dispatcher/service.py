@@ -19,7 +19,7 @@ from shared.job_store import Job, JobStore
 from shared.lifecycle import LEASED, JobStatus
 from shared.messages import ProcessingMessage
 from shared.structured_logging import Emit, elapsed_ms, log_context
-from shared.tracing import current_trace_id, record_span
+from shared.tracing import current_context, current_trace_id, link_to, record_span
 
 
 @dataclass(frozen=True)
@@ -160,6 +160,7 @@ class DispatchService:
         if not claim.applied or claim.previous is None:
             return self._claim_lost(claim.previous, emit)
         job = claim.previous  # the full record: the index holds only some fields
+        link_to(job.ingestion_context, "ingested_by")
         emit(
             "lease_recovered" if recovering else "dispatch_claimed",
             level="warning" if recovering else "info",
@@ -190,6 +191,8 @@ class DispatchService:
             correlation_id=job.correlation_id,
             ingestion_trace_id=job.ingestion_trace_id,
             dispatch_trace_id=current_trace_id(),
+            ingestion_context=job.ingestion_context,
+            dispatch_context=current_context(),
             source_bucket=job.source_bucket,
             source_key=job.source_key,
             source_version_id=job.source_version_id,

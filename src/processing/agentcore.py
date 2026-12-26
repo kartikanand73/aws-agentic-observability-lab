@@ -105,7 +105,7 @@ class AgentCoreAnalyzer:
         )
         endpoint = {"qualifier": "endpoint_that_does_not_exist"} if broken else {}
         with record_span("invoke_agent", correlation_id=job.correlation_id):
-            # Tracer adds the current trace header, so the agent continues this trace.
+            # The tracing library adds the current trace header, so the agent continues this trace.
             response = self._client.invoke_agent_runtime(
                 agentRuntimeArn=self._runtime_arn,
                 runtimeSessionId=job.correlation_id,

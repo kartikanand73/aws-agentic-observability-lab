@@ -30,6 +30,11 @@ def main() -> None:
         action="store_true",
         help="allow the deliberate failures in src/shared/faults.py (dev only)",
     )
+    cli.add_argument(
+        "--otel",
+        default="all",
+        help="functions that use OpenTelemetry: all, none, or names such as reconciler,ingestion",
+    )
     args = cli.parse_args()
     session, account = connect(args)
     build_agent.main()
@@ -49,6 +54,8 @@ def main() -> None:
         "-c", f"analyzer={args.analyzer}",
         "-c", f"fault_injection={str(args.fault_injection).lower()}",
     ]  # fmt: skip
+    if args.otel != "all":
+        context += ["-c", f"otel_functions={args.otel}"]
     name = stack_name(args.env)
     if args.diff_only:
         cdk(session, account, "diff", name, "--no-change-set", *context)

@@ -143,7 +143,7 @@ possible a fault causes a real AWS error, not a simulated one.
 
 **39. No price is better than a wrong price.** A model without a verified price gets no cost figure.
 
-**40. Keep the X-Ray SDK for now.** See the evaluation in [tracing.md](tracing.md).
+**40. Keep the X-Ray SDK for now.** *Replaced by decision 46.*
 
 **41. Alert subscriptions live outside CDK.** An email address doesn't belong in the repository, and a
 deployment must not silently remove someone's alerts.
@@ -159,3 +159,12 @@ recovery could repeat whatever caused the loss.
 
 **45. The worker recomputes the agent's facts.** Totals, rules, flags and tool results must match exactly. The
 model's wording can't be proven, so unknown numbers in it raise a metric and refuse nothing.
+
+**46. All Lambdas use OpenTelemetry, with the X-Ray SDK as the way back.** The switch is one setting per function.
+Traces still go to X-Ray and CloudWatch, with no new permissions.
+
+**47. Links connect a claim's traces; they are not joined.** The work waits up to five minutes between steps, so one
+trace would show a false long operation.
+
+**48. The dispatcher and worker accept slower cold starts.** The layer's fast start drops span links without an error.
+Nobody waits for these functions, and the links are worth about 0.8 seconds on a cold start.

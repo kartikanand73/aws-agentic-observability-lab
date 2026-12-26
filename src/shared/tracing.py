@@ -1,36 +1,77 @@
-"""The only module that touches the X-Ray SDK.
+"""The only module that business code uses for tracing.
 
-Powertools Tracer wraps the AWS X-Ray SDK, whose support ends on 2027-02-25. Keeping it here
-means a move to OpenTelemetry changes this file and no business code.
+`TRACING_BACKEND` picks the library for a function, and only that library is loaded, so AWS
+calls are never recorded twice:
 
-Tracer also patches boto3. That records each AWS call as a subsegment and adds the current
-trace header to requests, which is how SQS receives it.
+- `otel`: OpenTelemetry, from the AWS Distro for OpenTelemetry (ADOT) Lambda layer.
+- `xray`: the X-Ray SDK through Powertools. Its support ends on 2027-02-25. Kept as the way back.
+
+Both add the current trace header to AWS calls, which is how SQS and AgentCore receive it.
 """
 
 import os
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from typing import Any, Protocol
 
-from aws_lambda_powertools import Tracer
+from shared.trace_context import (
+    context_from_header,
+    current_trace_id,
+    trace_id_from_header,
+)
 
-tracer = Tracer()
+__all__ = [
+    "context_from_header",
+    "current_context",
+    "current_trace_id",
+    "link_to",
+    "record_span",
+    "trace_handler",
+    "trace_id_from_header",
+]
 
 
-@contextmanager
-def record_span(name: str, **annotations: str | None) -> Generator[None, None, None]:
+class Backend(Protocol):
+    def span(self, name: str, annotations: dict[str, str]) -> AbstractContextManager[None]: ...
+    def link(self, context: str | None, relation: str) -> None: ...
+    def context(self) -> str | None: ...
+    def handler(self, function: Callable[..., Any]) -> Callable[..., Any]: ...
+
+
+def _load() -> Backend:
+    name = os.getenv("TRACING_BACKEND", "xray")
+    if name == "otel":
+        from shared.tracing_otel import OtelBackend
+
+        return OtelBackend()
+    if name == "xray":
+        from shared.tracing_xray import XRayBackend
+
+        return XRayBackend()
+    raise ValueError(f"unknown TRACING_BACKEND: {name}")
+
+
+_backend = _load()
+
+
+def record_span(name: str, **annotations: str | None) -> AbstractContextManager[None]:
     """Time a unit of work. Annotations are searchable; None values are left out."""
-    with tracer.provider.in_subsegment(name=name) as subsegment:
-        for key, value in annotations.items():
-            if value is not None:
-                subsegment.put_annotation(key, value)
-        yield
+    return _backend.span(name, {k: v for k, v in annotations.items() if v is not None})
 
 
-def trace_id_from_header(header: str | None) -> str | None:
-    """Extract the trace ID from an X-Ray header such as `Root=1-...;Parent=...;Sampled=1`."""
-    parts = dict(p.split("=", 1) for p in (header or "").split(";") if "=" in p)
-    return parts.get("Root")
+def link_to(context: str | None, relation: str) -> None:
+    """Link the current span to earlier work in another trace, without joining the two traces.
+
+    X-Ray SDK functions ignore this: that library has no API for links.
+    """
+    _backend.link(context, relation)
 
 
-def current_trace_id() -> str | None:
-    return trace_id_from_header(os.getenv("_X_AMZN_TRACE_ID"))
+def current_context() -> str | None:
+    """Where we are now, in W3C form, to save or send so that later work can link back."""
+    return _backend.context()
+
+
+def trace_handler(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Prepare a Lambda handler for tracing. Never records its event, result or error text."""
+    return _backend.handler(function)

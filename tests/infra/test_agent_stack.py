@@ -43,6 +43,7 @@ def test_runtime_settings(template):
     environment = runtime["EnvironmentVariables"]
     assert environment["OTEL_SEMCONV_STABILITY_OPT_IN"] == "gen_ai_unredacted_attributes="
     assert environment["OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"] == "false"
+    assert environment["AWS_REDACT_SPAN_ATTRIBUTES"] == "aws.auth.account.access_key"
 
 
 def test_worker_gains_only_permission_to_call_the_agent(template):

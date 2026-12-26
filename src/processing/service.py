@@ -23,7 +23,7 @@ from shared.lifecycle import JobStatus
 from shared.messages import ProcessingMessage
 from shared.models import Claim
 from shared.structured_logging import Emit, elapsed_ms, log_context
-from shared.tracing import current_trace_id, record_span
+from shared.tracing import current_trace_id, link_to, record_span
 
 
 @dataclass(frozen=True)
@@ -86,6 +86,9 @@ class ProcessingService:
                 dispatch_trace_id=message.dispatch_trace_id,
             ),
         ):
+            # Separate traces on purpose: the work was not continuous. Links show the order.
+            link_to(message.ingestion_context, "ingested_by")
+            link_to(message.dispatch_context, "dispatched_by")
             started_at = self._store.now()
             token = str(uuid.uuid4())
             job = self._claim(message, delivery, token, started_at, emit)

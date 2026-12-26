@@ -26,7 +26,7 @@ from shared.job_store import JobStore
 from shared.messages import ProcessingMessage
 from shared.models import safe_errors
 from shared.structured_logging import get_logger, log_context
-from shared.tracing import trace_id_from_header, tracer
+from shared.tracing import trace_handler, trace_id_from_header
 
 logger = get_logger()
 processor = BatchProcessor(event_type=EventType.SQS, raise_on_entire_batch_failure=False)
@@ -93,7 +93,7 @@ def process_record(record: SQSRecord) -> None:
 
 
 @logger.inject_lambda_context(clear_state=True)
-@tracer.capture_lambda_handler(capture_response=False, capture_error=False)
+@trace_handler
 def handler(event: dict[str, Any], context: LambdaContext) -> dict[str, Any]:
     response = process_partial_response(
         event=event, record_handler=process_record, processor=processor, context=context

@@ -250,7 +250,8 @@ class IngestionStack(cdk.Stack):
         return python_function(
             self,
             "IngestionFunction",
-            name=f"{self.config.prefix}-ingestion",
+            config=self.config,
+            suffix="ingestion",
             description="Validates claim files and records one job per S3 object version",
             handler="ingestion.handler.handler",
             role=role,

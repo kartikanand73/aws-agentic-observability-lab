@@ -10,10 +10,13 @@ from aws_cdk import aws_logs as logs
 from aws_cdk import aws_scheduler as scheduler
 from constructs import Construct
 
-from infra.config import EnvConfig
+from infra.config import ADOT_LAYER_ARN, REDACTED_ATTRIBUTE, EnvConfig
 from shared.metric_catalog import NAMESPACE
 
 Grant = tuple[str, list[str], str]
+# These need links between traces. The layer's fast start silently drops links, so they load the
+# full library, which starts slower.
+NEEDS_LINKS = frozenset({"dispatcher", "processor"})
 SRC_DIR = str(Path(__file__).resolve().parent.parent / "src")
 
 
@@ -34,11 +37,28 @@ def function_log_group(
     )
 
 
+def tracing_environment(config: EnvConfig, suffix: str) -> dict[str, str]:
+    if suffix not in config.otel_functions:
+        return {"TRACING_BACKEND": "xray"}
+    return {
+        "TRACING_BACKEND": "otel",
+        "AWS_LAMBDA_EXEC_WRAPPER": "/opt/otel-instrument",
+        "OTEL_AWS_LAMBDA_FAST_START": "false" if suffix in NEEDS_LINKS else "true",
+        # Application Signals would add its own metrics and charges.
+        "OTEL_AWS_APPLICATION_SIGNALS_ENABLED": "false",
+        # The layer sets these two only when Application Signals is on.
+        "OTEL_PYTHON_DISTRO": "aws_distro",
+        "OTEL_PYTHON_CONFIGURATOR": "aws_configurator",
+        "AWS_REDACT_SPAN_ATTRIBUTES": REDACTED_ATTRIBUTE,
+    }
+
+
 def python_function(
     scope: Construct,
     id_: str,
     *,
-    name: str,
+    config: EnvConfig,
+    suffix: str,
     description: str,
     handler: str,
     role: iam.Role,
@@ -47,6 +67,12 @@ def python_function(
     timeout_seconds: int,
     environment: Mapping[str, str],
 ) -> lambda_.Function:
+    name = f"{config.prefix}-{suffix}"
+    layers = [layer]
+    if suffix in config.otel_functions:
+        # First, so Powertools' files win if both layers ever ship different versions.
+        adot = lambda_.LayerVersion.from_layer_version_arn(scope, f"{id_}Adot", ADOT_LAYER_ARN)
+        layers.insert(0, adot)
     return lambda_.Function(
         scope,
         id_,
@@ -56,7 +82,7 @@ def python_function(
         architecture=lambda_.Architecture.ARM_64,
         handler=handler,
         code=lambda_.Code.from_asset(SRC_DIR, exclude=["**/__pycache__", "**/*.pyc"]),
-        layers=[layer],
+        layers=layers,
         role=role,
         log_group=log_group,
         logging_format=lambda_.LoggingFormat.JSON,
@@ -67,6 +93,7 @@ def python_function(
         memory_size=512,
         environment={
             **environment,
+            **tracing_environment(config, suffix),
             "POWERTOOLS_SERVICE_NAME": name,
             "POWERTOOLS_METRICS_NAMESPACE": NAMESPACE,
             # Payloads and responses must never reach X-Ray or the logs.
@@ -109,7 +136,8 @@ def function_with_role(
     return python_function(
         scope,
         f"{id_}Function",
-        name=name,
+        config=config,
+        suffix=suffix,
         description=description,
         handler=handler,
         role=role,

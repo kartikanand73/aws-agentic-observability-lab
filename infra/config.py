@@ -10,6 +10,11 @@ REGION = "us-east-1"
 POWERTOOLS_LAYER_ARN = (
     f"arn:aws:lambda:{REGION}:017000801446:layer:AWSLambdaPowertoolsPythonV3-python312-arm64:46"
 )
+# AWS Distro for OpenTelemetry (ADOT) Lambda layer, aws-opentelemetry-distro 0.24.0.
+ADOT_LAYER_ARN = f"arn:aws:lambda:{REGION}:615299751070:layer:AWSOpenTelemetryDistroPython:35"
+# ADOT records the ID of the temporary access key on AWS calls. Not the secret, but not needed.
+REDACTED_ATTRIBUTE = "aws.auth.account.access_key"
+FUNCTIONS = ("ingestion", "dispatcher", "processor", "reconciler")
 # CloudWatch Logs accepts only specific retention values.
 ALLOWED_RETENTION_DAYS = frozenset({1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365})
 
@@ -79,6 +84,9 @@ class EnvConfig:
     recovery_grace_seconds: int = 600  # two missed dispatcher runs after a lease ends
     fault_injection: bool = False
 
+    # Phase 5: functions that use OpenTelemetry. The rest use the X-Ray SDK.
+    otel_functions: tuple[str, ...] = FUNCTIONS
+
     # Phase 5: hardening
     max_dispatch_attempts: int = 8
     dispatch_backoff_base_seconds: int = 300
@@ -96,6 +104,9 @@ class EnvConfig:
             raise ValueError("analyzer must be deterministic or agentcore")
         if self.uses_agent and self.agent_timeout_seconds >= self.worker_timeout_seconds:
             raise ValueError("the worker must outlast the agent call")
+        unknown = set(self.otel_functions) - set(FUNCTIONS)
+        if unknown:
+            raise ValueError(f"otel_functions has unknown names: {sorted(unknown)}")
         if self.max_dispatch_attempts <= self.max_recovery_attempts + 1:
             raise ValueError("dispatch attempts must leave room for every recovery")
         if self.intake_grace_seconds <= self.visibility_timeout_seconds * self.max_receive_count:
@@ -170,7 +181,12 @@ def load_config(get_context: Callable[[str], Any]) -> EnvConfig:
     faults = str(get_context("fault_injection") or "false").lower()
     if faults not in ("true", "false"):
         raise ValueError("fault_injection must be true or false")
+    # A list in cdk.json, or comma-separated names on the command line. "none" means X-Ray only.
+    chosen = get_context("otel_functions")
+    if isinstance(chosen, str):
+        chosen = [] if chosen == "none" else chosen.split(",")
     return EnvConfig(
+        otel_functions=FUNCTIONS if chosen is None else tuple(chosen),
         env_name=env_name,
         log_retention_days=retention,
         claim_review_threshold=threshold,

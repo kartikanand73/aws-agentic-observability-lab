@@ -55,6 +55,7 @@ class IngestionService:
         correlation_id: str,
         message_id: str,
         trace_id: str | None,
+        trace_context: str | None = None,
     ) -> Outcome:
         obj = event.detail.object
         item: dict[str, Any] = {
@@ -73,6 +74,8 @@ class IngestionService:
         }
         if trace_id:
             item["trace_id"] = trace_id
+        if trace_context:
+            item["trace_context"] = trace_context  # lets the dispatcher and worker link back
         replay = _REPLAY_KEY.match(obj.key)
         if replay:
             item["replay_of"] = replay[1]

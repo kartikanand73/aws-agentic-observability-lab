@@ -22,7 +22,7 @@ from shared.audit import audit_log_from_env
 from shared.correlation import correlation_id_for_message, correlation_id_for_object
 from shared.models import S3ObjectCreatedEvent, safe_errors
 from shared.structured_logging import get_logger, log_context
-from shared.tracing import current_trace_id, record_span, tracer
+from shared.tracing import current_context, current_trace_id, record_span, trace_handler
 
 logger = get_logger()
 # If every record fails, still return the failure list instead of raising.
@@ -88,6 +88,7 @@ def process_record(record: SQSRecord) -> None:
                 correlation_id=correlation_id,
                 message_id=record.message_id,
                 trace_id=current_trace_id(),
+                trace_context=current_context(),
             )
         except Exception:
             emit("ingestion_failed", level="exception")
@@ -119,7 +120,7 @@ def process_record(record: SQSRecord) -> None:
 
 
 @logger.inject_lambda_context(clear_state=True)
-@tracer.capture_lambda_handler(capture_response=False, capture_error=False)
+@trace_handler
 def handler(event: dict[str, Any], context: LambdaContext) -> dict[str, Any]:
     response = process_partial_response(
         event=event, record_handler=process_record, processor=processor, context=context
