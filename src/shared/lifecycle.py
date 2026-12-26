@@ -23,6 +23,7 @@ ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
             S.INGESTED,  # publish definitely failed
             S.PROCESSING,  # the worker got the message before the confirmation was saved
             S.DISPATCHING,  # abandoned claim taken over after its lease expired
+            S.FAILED,  # SQS refused the message for good, or too many times
         }
     ),
     S.QUEUED: frozenset(

@@ -328,13 +328,13 @@ def test_injected_publish_failure_recovers_on_the_next_run(pipeline, monkeypatch
     monkeypatch.setenv("FAULT_INJECTION", "enabled")
     job_id = ingest_fault(pipeline, faults.PUBLISH_FAILURE)
 
-    class RefusesEmpty:  # as SQS does; moto accepts an empty body
+    class RefusesUnknownQueue:
         def send_message(self, **kwargs):
-            if not kwargs["MessageBody"]:
+            if kwargs["QueueUrl"].endswith("does-not-exist"):
                 raise phase2.sqs_error(400)
             return pipeline.sqs.send_message(**kwargs)
 
-    pipeline.set_services(sqs=RefusesEmpty())
+    pipeline.set_services(sqs=RefusesUnknownQueue())
     assert pipeline.dispatch() == {"publish_failed": 1}
     assert pipeline.dispatch() == {"dispatched": 1}
     pipeline.work()

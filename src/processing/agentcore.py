@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from processing.analyzer import AnalysisResult, DeterministicAnalyzer
+from processing.verification import assess_text, find_problem
 from shared import faults, metrics
 from shared.agent_contract import AgentReply, AgentRequest
 from shared.job_store import Job
@@ -48,6 +49,7 @@ class AgentCoreAnalyzer:
             agent=reply.analysis,
             agent_trace_id=reply.trace_id,
             agent_invocation_ms=waited,
+            verification=self._assess(claim, job, reply),
         )
 
     def _checked_reply(self, claim: Claim, job: Job, expected: AnalysisResult) -> AgentReply:
@@ -64,7 +66,28 @@ class AgentCoreAnalyzer:
         )
         if not agrees:
             raise AgentError("agent_result_mismatch")
+        problem = find_problem(claim, job.content_sha256, answer, expected.review_threshold)
+        if problem:
+            raise AgentError(problem)
         return reply
+
+    def _assess(self, claim: Claim, job: Job, reply: AgentReply) -> dict[str, Any]:
+        assert reply.analysis is not None  # noqa: S101 - checked by _checked_reply
+        text = assess_text(claim, reply.analysis)
+        if text.unsupported:
+            metrics.record(
+                {"UnsupportedSummaryFigures": text.unsupported}, correlation_id=job.correlation_id
+            )
+        return {
+            # Guaranteed: recomputed by the worker, and refused if different.
+            "facts": "verified",
+            "policy_rules": "verified",
+            "tool_execution": "verified",
+            # Not guaranteed: the model wrote this text. Only its numbers are compared.
+            "summary_figures": "unsupported" if text.unsupported else "consistent",
+            "summary_figures_checked": text.checked,
+            "summary_figures_unsupported": text.unsupported,
+        }
 
     def _ask(self, job: Job) -> AgentReply:
         attempt = job.processing_attempts + 1

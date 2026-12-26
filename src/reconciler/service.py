@@ -25,12 +25,14 @@ UNFINISHED = (JobStatus.INGESTED, *LEASED)
 class Condition(StrEnum):
     EXPIRED = "expired"  # the lease just ended; the next dispatcher run takes it over
     ABANDONED = "abandoned"  # recovery is overdue: something is wrong with the dispatcher
+    RETRYING = "retrying"  # sending to SQS keeps failing; the dispatcher retries with delays
     UNRECOVERABLE = "unrecoverable"  # automatic recovery is used up or impossible
 
 
 ACTIONS = {
     Condition.EXPIRED: "automatic",
     Condition.ABANDONED: "check_dispatcher",
+    Condition.RETRYING: "automatic_until_attempts_end",
     Condition.UNRECOVERABLE: "replay_after_fix",
 }
 
@@ -47,7 +49,9 @@ def classify(job: Job, now: datetime, settings: ReconcileSettings) -> Condition 
     """None means the job is within its expected time."""
     if job.status is JobStatus.INGESTED:
         waited = (now - job.created_at).total_seconds()
-        return Condition.ABANDONED if waited > settings.ingested_wait_seconds else None
+        if waited <= settings.ingested_wait_seconds:
+            return None
+        return Condition.RETRYING if job.dispatch_attempts else Condition.ABANDONED
     if job.lease_expires_at is None:
         # The dispatcher looks for expired leases, so it would never find this job.
         return Condition.UNRECOVERABLE

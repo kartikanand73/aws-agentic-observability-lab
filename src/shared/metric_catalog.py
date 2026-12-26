@@ -39,12 +39,21 @@ CATALOG: dict[str, Metric] = {
         COUNT, (PRO,), "Repeated messages and late results that were ignored"
     ),
     "PublishFailures": Metric(COUNT, (DIS,), "Failed or unclear sends to SQS"),
+    "PublishFailuresByKind": Metric(
+        COUNT, (DIS,), "Failed sends by what they mean for a retry", extra="kind"
+    ),
     # Reconciler snapshots, every five minutes.
     "StaleJobs": Metric(COUNT, (REC,), "Unfinished jobs past their expected time, right now"),
+    "MissingIngestions": Metric(
+        COUNT, (REC,), "Uploaded claim files with no job record, right now"
+    ),
     "JobsInState": Metric(COUNT, (REC,), "Unfinished jobs by state, right now", extra="state"),
     # Agent, seen from the worker.
     "AgentInvocations": Metric(COUNT, (PRO,), "Calls the worker made to the agent"),
     "AgentFailures": Metric(COUNT, (PRO,), "Calls that failed or whose answer was refused"),
+    "UnsupportedSummaryFigures": Metric(
+        COUNT, (PRO,), "Numbers in accepted summaries that match no known fact"
+    ),
     "AgentInvocationLatency": Metric(MS, (PRO,), "Worker's wait for the agent"),
     # Agent, seen from inside. Includes runs that failed after using the model.
     "AgentInputTokens": Metric(COUNT, (AGT,), "Tokens sent to the model"),

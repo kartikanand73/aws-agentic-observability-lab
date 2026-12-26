@@ -38,7 +38,8 @@ LOGS = {"logs:CreateLogStream", "logs:PutLogEvents"}
 def test_dispatcher_permissions_are_exact(template):
     assert actions_for(template, "DispatcherRole") == {
         "FindJobs": {"dynamodb:Query"},
-        "ChangeJobState": {"dynamodb:UpdateItem"},
+        "ChangeJobState": {"dynamodb:GetItem", "dynamodb:UpdateItem"},
+        "AddHistory": {"dynamodb:PutItem"},
         "PublishJobs": {"sqs:SendMessage"},
         "WriteLogs": LOGS,
         "xray": XRAY,
@@ -48,7 +49,8 @@ def test_dispatcher_permissions_are_exact(template):
 def test_worker_permissions_are_exact(template):
     assert actions_for(template, "ProcessorRole") == {
         "ReadClaimVersions": {"s3:GetObjectVersion"},
-        "ChangeJobState": {"dynamodb:UpdateItem"},
+        "ChangeJobState": {"dynamodb:GetItem", "dynamodb:UpdateItem"},
+        "AddHistory": {"dynamodb:PutItem"},
         "ConsumeQueue": {
             "sqs:ReceiveMessage",
             "sqs:DeleteMessage",
@@ -74,7 +76,8 @@ def test_schedule_runs_every_five_minutes(template):
 
 
 def test_status_index_supports_the_dispatcher_query(template):
-    [table] = resources(template, "AWS::DynamoDB::Table")
+    tables = resources(template, "AWS::DynamoDB::Table")
+    [table] = [t for t in tables if t["TableName"] == "ai-obs-dev-jobs"]
     [index] = table["GlobalSecondaryIndexes"]
     assert [k["AttributeName"] for k in index["KeySchema"]] == ["status", "created_at"]
     # Primary key unchanged: a change would replace the table and delete its data.

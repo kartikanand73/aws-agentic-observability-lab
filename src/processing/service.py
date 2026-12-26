@@ -15,6 +15,7 @@ from typing import Any
 from aws_lambda_powertools import Logger
 from pydantic import ValidationError
 
+from processing.agentcore import AgentError
 from processing.analyzer import AnalysisResult, ClaimAnalyzer
 from shared import faults, metrics
 from shared.job_store import Job, JobStore
@@ -123,6 +124,7 @@ class ProcessingService:
                         "processing_message_id": delivery.message_id,
                     },
                     increment=["processing_attempts"],
+                    outcome="started",
                 )
         except Exception:
             emit("processing_claim_failed", level="exception")
@@ -190,6 +192,7 @@ class ProcessingService:
                     str(result.agent.cost.estimated_model_cost_usd) if result.agent.cost else None
                 ),
                 agent_invocation_ms=result.agent_invocation_ms,
+                verification=result.verification,
             )
         return result
 
@@ -245,6 +248,7 @@ class ProcessingService:
             sources=[JobStatus.PROCESSING],
             owned=True,
             values={"failure_code": code, "failed_at": self._store.now().isoformat()},
+            reason=code,
         )
         if not failed.applied:
             emit("failure_not_recorded", level="warning", failure_code=code)
@@ -261,7 +265,7 @@ class ProcessingService:
     def _retry_or_fail(
         self, job: Job, token: str, delivery: Delivery, error: Exception, emit: Emit
     ) -> None:
-        emit("processing_error", level="exception")
+        emit("processing_error", level="exception", error_code=static_code(error))
         try:
             if delivery.receive_count >= self._settings.max_receive_count:
                 # SQS will dead-letter the message now, so the job must not look pending.
@@ -274,6 +278,8 @@ class ProcessingService:
                     sources=[JobStatus.PROCESSING],
                     owned=True,
                     lease_seconds=self._settings.queued_lease_seconds,
+                    outcome="retry",
+                    reason=static_code(error),
                 )
                 if released.applied:
                     emit(
@@ -287,6 +293,12 @@ class ProcessingService:
             # The lease expires on its own, so recovery does not depend on this write.
             emit("release_failed", level="exception")
         raise RetryableProcessingError(type(error).__name__) from None
+
+
+def static_code(error: Exception) -> str:
+    """A code that is safe to store: our own messages are static, others may quote a claim."""
+    own = isinstance(error, (AgentError, RetryableProcessingError))
+    return str(error) if own else type(error).__name__
 
 
 def _inject_worker_fault(job: Job, emit: Emit) -> None:

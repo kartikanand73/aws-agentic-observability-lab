@@ -62,7 +62,7 @@ def test_exact_resource_inventory(template):
         "AWS::S3::BucketPolicy": 1,
         "AWS::SQS::Queue": 5,
         "AWS::SQS::QueuePolicy": 5,
-        "AWS::DynamoDB::Table": 1,
+        "AWS::DynamoDB::Table": 2,
         "AWS::Logs::LogGroup": 4,
         "AWS::IAM::Role": 7,
         "AWS::IAM::Policy": 7,
@@ -73,7 +73,7 @@ def test_exact_resource_inventory(template):
         "AWS::Scheduler::Schedule": 2,
         "AWS::SNS::Topic": 1,
         "AWS::SNS::TopicPolicy": 1,
-        "AWS::CloudWatch::Alarm": 21,
+        "AWS::CloudWatch::Alarm": 23,
         "AWS::CloudWatch::Dashboard": 1,
     }
 

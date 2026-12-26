@@ -12,6 +12,7 @@ from aws_cdk import aws_cloudwatch_actions as actions
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
+from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
@@ -38,6 +39,7 @@ class Observability(Construct):
         *,
         config: EnvConfig,
         table: dynamodb.Table,
+        bucket: s3.Bucket,
         layer: lambda_.ILayerVersion,
         ingestion: lambda_.Function,
         dispatcher: lambda_.Function,
@@ -52,7 +54,7 @@ class Observability(Construct):
         self._queues = queues
         self._dlqs = dead_letter_queues
         self._agent_arn = agent_runtime_arn
-        reconciler = self._reconciler(table, layer)
+        reconciler = self._reconciler(table, bucket, layer)
         self._functions = {
             "ingestion": ingestion,
             "dispatcher": dispatcher,
@@ -159,7 +161,9 @@ class Observability(Construct):
 
     # --- reconciler and topic ---
 
-    def _reconciler(self, table: dynamodb.Table, layer: lambda_.ILayerVersion) -> lambda_.Function:
+    def _reconciler(
+        self, table: dynamodb.Table, bucket: s3.Bucket, layer: lambda_.ILayerVersion
+    ) -> lambda_.Function:
         config = self._config
         function = function_with_role(
             self,
@@ -170,11 +174,20 @@ class Observability(Construct):
             description="Reports unfinished jobs that are past their expected time; changes none",
             handler="reconciler.handler.handler",
             timeout_seconds=config.reconciler_timeout_seconds,
-            grants=[("FindJobs", ["dynamodb:Query"], f"{table.table_arn}/index/{STATUS_INDEX}")],
+            grants=[
+                ("FindJobs", ["dynamodb:Query"], f"{table.table_arn}/index/{STATUS_INDEX}"),
+                ("LookUpJobs", ["dynamodb:BatchGetItem"], table.table_arn),
+                ("ListClaimVersions", ["s3:ListBucketVersions"], bucket.bucket_arn),
+            ],
             environment={
                 "TABLE_NAME": table.table_name,
                 "ENVIRONMENT": config.env_name,
                 "STATUS_INDEX_NAME": STATUS_INDEX,
+                "BUCKET_NAME": bucket.bucket_name,
+                "INCOMING_PREFIX": config.incoming_prefix,
+                "INTAKE_GRACE_SECONDS": str(config.intake_grace_seconds),
+                "INTAKE_LOOKBACK_HOURS": str(config.intake_lookback_hours),
+                "INTAKE_MAX_VERSIONS": str(config.intake_max_versions),
                 "INGESTED_WAIT_SECONDS": str(config.ingested_wait_seconds),
                 "RECOVERY_GRACE_SECONDS": str(config.recovery_grace_seconds),
                 "MAX_RECOVERY_ATTEMPTS": str(config.max_recovery_attempts),
@@ -335,6 +348,19 @@ class Observability(Construct):
             self._total("JobsFailed", "Failed jobs"),
             limits.jobs_failed,
             "A job ended FAILED. It will not retry; replay it once the cause is fixed.",
+        )
+        self._alarm(
+            "publish-failures",
+            self._app("PublishFailures"),
+            1,
+            "Sending jobs to SQS keeps failing. One failure is retried without an alarm.",
+            periods=limits.publish_failure_periods,
+        )
+        self._alarm(
+            "missing-ingestions",
+            self._app("MissingIngestions", stat="Maximum"),
+            limits.missing_ingestions,
+            "An uploaded claim never became a job.",
         )
         self._alarm(
             "dynamodb-throttles",
@@ -572,6 +598,10 @@ class Observability(Construct):
             ),
             self._graph("[App] Agent error rate", [error_rate], "%"),
             self._graph(
+                "[App] Unsupported numbers in summaries",
+                [self._app("UnsupportedSummaryFigures", label="Numbers matching no fact")],
+            ),
+            self._graph(
                 "[App] Model and tool calls",
                 [
                     self._app("ModelCalls", label="Model calls"),
@@ -632,10 +662,15 @@ class Observability(Construct):
                 [
                     self._total("JobsRecovered", "Recovered"),
                     self._app("PublishFailures", label="Failed sends"),
+                    self._app("PublishFailuresByKind", kind="permanent", label="Refused for good"),
                 ],
             ),
             self._graph(
-                "[App] Stale jobs", [self._app("StaleJobs", stat="Maximum", label="Stale")]
+                "[App] Stale jobs and missing uploads",
+                [
+                    self._app("StaleJobs", stat="Maximum", label="Stale jobs"),
+                    self._app("MissingIngestions", stat="Maximum", label="Uploads with no job"),
+                ],
             ),
             cw.GraphWidget(
                 title="[App] Unfinished jobs by state",

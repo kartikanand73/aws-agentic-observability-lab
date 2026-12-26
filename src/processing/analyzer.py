@@ -27,6 +27,8 @@ class AnalysisResult:
     agent: ClaimAnalysis | None = None
     agent_trace_id: str | None = None
     agent_invocation_ms: int | None = None
+    # What the worker checked itself, and what it can only assess. See processing/verification.py.
+    verification: dict[str, Any] | None = None
 
     def as_item(self) -> dict[str, Any]:
         item = {k: v for k, v in vars(self).items() if k != "agent" and v is not None}

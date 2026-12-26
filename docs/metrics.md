@@ -16,6 +16,9 @@ This list matches `src/shared/metric_catalog.py`, and a test fails if they diffe
 | `DuplicateEvents` | Count | ingestion |  | Upload events for a job that already exists |
 | `DuplicateProcessingAttempts` | Count | processor |  | Repeated messages and late results that were ignored |
 | `PublishFailures` | Count | dispatcher |  | Failed or unclear sends to SQS |
+| `PublishFailuresByKind` | Count | dispatcher | `kind` | Failed sends by what they mean for a retry |
+| `MissingIngestions` | Count | reconciler |  | Uploaded claim files with no job record, right now |
+| `UnsupportedSummaryFigures` | Count | processor |  | Numbers in accepted summaries that match no known fact |
 | `StaleJobs` | Count | reconciler |  | Unfinished jobs past their expected time, right now |
 | `JobsInState` | Count | reconciler | `state` | Unfinished jobs by state, right now |
 | `AgentInvocations` | Count | processor |  | Calls the worker made to the agent |

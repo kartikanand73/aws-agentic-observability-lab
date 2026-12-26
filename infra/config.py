@@ -29,6 +29,8 @@ class AlarmSettings:
     jobs_failed: int = 1
     dynamodb_throttles: int = 1
     end_to_end_p95_ms: int = 900_000
+    publish_failure_periods: int = 3  # five-minute periods in a row with a failed send
+    missing_ingestions: int = 1
     missing_run_periods: int = 3  # five-minute periods without a scheduled run
 
     def __post_init__(self) -> None:
@@ -77,6 +79,15 @@ class EnvConfig:
     recovery_grace_seconds: int = 600  # two missed dispatcher runs after a lease ends
     fault_injection: bool = False
 
+    # Phase 5: hardening
+    max_dispatch_attempts: int = 8
+    dispatch_backoff_base_seconds: int = 300
+    dispatch_backoff_cap_seconds: int = 3600
+    audit_retention_days: int = 30
+    intake_grace_seconds: int = 900  # ingestion retries for up to 7.5 minutes
+    intake_lookback_hours: int = 168
+    intake_max_versions: int = 10_000
+
     def __post_init__(self) -> None:
         """Recovery is only safe if a lease outlives the work it protects."""
         if self.fault_injection and self.env_name != "dev":
@@ -85,6 +96,10 @@ class EnvConfig:
             raise ValueError("analyzer must be deterministic or agentcore")
         if self.uses_agent and self.agent_timeout_seconds >= self.worker_timeout_seconds:
             raise ValueError("the worker must outlast the agent call")
+        if self.max_dispatch_attempts <= self.max_recovery_attempts + 1:
+            raise ValueError("dispatch attempts must leave room for every recovery")
+        if self.intake_grace_seconds <= self.visibility_timeout_seconds * self.max_receive_count:
+            raise ValueError("the missing-file check must wait for every ingestion retry")
         if self.dispatch_lease_seconds <= self.dispatcher_timeout_seconds:
             raise ValueError("dispatch lease must outlast the dispatcher timeout")
         if self.processing_lease_seconds <= self.worker_timeout_seconds:

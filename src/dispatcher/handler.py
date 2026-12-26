@@ -10,6 +10,7 @@ from aws_lambda_powertools.utilities.typing import LambdaContext
 from botocore.config import Config
 
 from dispatcher.service import DispatchService, DispatchSettings
+from shared.audit import audit_log_from_env
 from shared.job_store import JobStore
 from shared.structured_logging import get_logger
 from shared.tracing import tracer
@@ -25,7 +26,7 @@ def get_service() -> DispatchService:
     )
     table = boto3.resource("dynamodb", config=config).Table(os.environ["TABLE_NAME"])
     return DispatchService(
-        JobStore(table, os.environ["STATUS_INDEX_NAME"]),
+        JobStore(table, os.environ["STATUS_INDEX_NAME"], audit=audit_log_from_env()),
         boto3.client("sqs", config=config),
         os.environ["PROCESSING_QUEUE_URL"],
         DispatchSettings(
@@ -33,6 +34,9 @@ def get_service() -> DispatchService:
             queued_lease_seconds=int(os.environ["QUEUED_LEASE_SECONDS"]),
             max_recovery_attempts=int(os.environ["MAX_RECOVERY_ATTEMPTS"]),
             max_jobs_per_run=int(os.environ["MAX_JOBS_PER_RUN"]),
+            max_dispatch_attempts=int(os.getenv("MAX_DISPATCH_ATTEMPTS", "8")),
+            backoff_base_seconds=int(os.getenv("DISPATCH_BACKOFF_BASE_SECONDS", "300")),
+            backoff_cap_seconds=int(os.getenv("DISPATCH_BACKOFF_CAP_SECONDS", "3600")),
         ),
         logger,
     )

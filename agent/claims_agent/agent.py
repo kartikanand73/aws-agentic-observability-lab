@@ -7,8 +7,9 @@ from decimal import Decimal
 from strands import Agent
 from strands.models import BedrockModel, Model
 
-from claims_agent.tools import TOOL_NAMES, ClaimTools, Emit, no_log, percent
+from claims_agent.tools import TOOL_NAMES, ClaimTools, Emit, no_log
 from shared.agent_contract import ClaimAnalysis, ModelFindings
+from shared.claim_rules import percent
 from shared.model_cost import estimate
 
 DEFAULT_MODEL_ID = "us.amazon.nova-2-lite-v1:0"
@@ -124,6 +125,7 @@ def _assemble(
         needs_investigation=bool(failed),
         investigation_items=items,
         tools_used=tools.used,
+        tool_evidence=tools.evidence,
         model_id=model_id,
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,

@@ -27,6 +27,14 @@ class PolicyRule(BaseModel):
     detail: str
 
 
+class ToolEvidence(BaseModel):
+    """Written by the tool code when a tool runs. The worker recomputes both hashes."""
+
+    tool: str
+    claim_sha256: str
+    result_sha256: str
+
+
 class ModelFindings(BaseModel):
     """The part of the result the model writes. Figures and rule outcomes are not in here."""
 
@@ -54,6 +62,7 @@ class ClaimAnalysis(BaseModel):
     needs_investigation: bool
     investigation_items: list[str]
     tools_used: list[str]
+    tool_evidence: list[ToolEvidence] = []
     model_id: str
     input_tokens: int
     output_tokens: int

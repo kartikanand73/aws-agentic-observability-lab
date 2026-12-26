@@ -29,14 +29,20 @@ def app_metrics(alarm_or_widget):
     return set(re.findall(r'"MetricName": "(\w+)", "Namespace": "' + NAMESPACE, text))
 
 
-def test_reconciler_can_read_the_index_and_nothing_else(template):
+def test_reconciler_can_only_read(template):
     policies = resources(template, "AWS::IAM::Policy", phase=4)
     [policy] = [p for p in policies if "ReconcilerRole" in p["Roles"][0]["Ref"]]
     granted = {
         s.get("Sid", "xray"): set(s["Action"]) if isinstance(s["Action"], list) else {s["Action"]}
         for s in policy["PolicyDocument"]["Statement"]
     }
-    assert granted == {"FindJobs": {"dynamodb:Query"}, "WriteLogs": LOGS, "xray": XRAY}
+    assert granted == {
+        "FindJobs": {"dynamodb:Query"},
+        "LookUpJobs": {"dynamodb:BatchGetItem"},
+        "ListClaimVersions": {"s3:ListBucketVersions"},
+        "WriteLogs": LOGS,
+        "xray": XRAY,
+    }
 
 
 def test_every_requested_alarm_exists(alarms):
@@ -51,6 +57,8 @@ def test_every_requested_alarm_exists(alarms):
         "agent-latency",
         "stale-jobs",
         "jobs-failed",
+        "publish-failures",
+        "missing-ingestions",
         "dynamodb-throttles",
         "end-to-end-latency",
     }

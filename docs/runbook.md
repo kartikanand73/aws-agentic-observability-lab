@@ -149,6 +149,20 @@ Jobs stayed stale for two checks. Search for `stale_job_detected` and act on its
 ### jobs-failed
 At least one job ended `FAILED`. Investigate and replay.
 
+### publish-failures
+Sends to SQS failed in three periods in a row. `failure_kind` and `error_code` on `publish_failed` name the
+cause. Jobs are kept and retried with growing delays, up to 8 attempts, so fix the queue or permission
+first. Jobs that used every attempt are `FAILED`; replay them.
+
+### missing-ingestions
+A claim file older than 15 minutes has no job. `missing_ingestion_detected` names the file. Check the ingestion
+and events dead-letter queues for the cause, then list and recover:
+
+```sh
+uv run python -m scripts.recover_missing
+uv run python -m scripts.recover_missing --recover
+```
+
 ### dynamodb-throttles
 The jobs table or its index was throttled. See decision 17 for the index's write limit.
 

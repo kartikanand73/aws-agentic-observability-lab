@@ -37,6 +37,7 @@ class ProcessingPipeline(Construct):
         config: EnvConfig,
         bucket: s3.Bucket,
         table: dynamodb.Table,
+        audit_table: dynamodb.Table,
         layer: lambda_.ILayerVersion,
         agent_runtime_arn: str,
     ) -> None:
@@ -45,6 +46,8 @@ class ProcessingPipeline(Construct):
         common_environment = {
             "TABLE_NAME": table.table_name,
             "ENVIRONMENT": config.env_name,
+            "AUDIT_TABLE_NAME": audit_table.table_name,
+            "AUDIT_RETENTION_DAYS": str(config.audit_retention_days),
             "QUEUED_LEASE_SECONDS": str(config.queued_lease_seconds),
             **config.fault_environment,
         }
@@ -61,7 +64,8 @@ class ProcessingPipeline(Construct):
             timeout_seconds=config.dispatcher_timeout_seconds,
             grants=[
                 ("FindJobs", ["dynamodb:Query"], f"{table.table_arn}/index/{STATUS_INDEX}"),
-                ("ChangeJobState", ["dynamodb:UpdateItem"], table.table_arn),
+                ("ChangeJobState", ["dynamodb:GetItem", "dynamodb:UpdateItem"], table.table_arn),
+                ("AddHistory", ["dynamodb:PutItem"], audit_table.table_arn),
                 ("PublishJobs", ["sqs:SendMessage"], queue.queue_arn),
             ],
             environment={
@@ -71,12 +75,16 @@ class ProcessingPipeline(Construct):
                 "DISPATCH_LEASE_SECONDS": str(config.dispatch_lease_seconds),
                 "MAX_RECOVERY_ATTEMPTS": str(config.max_recovery_attempts),
                 "MAX_JOBS_PER_RUN": str(config.max_jobs_per_run),
+                "MAX_DISPATCH_ATTEMPTS": str(config.max_dispatch_attempts),
+                "DISPATCH_BACKOFF_BASE_SECONDS": str(config.dispatch_backoff_base_seconds),
+                "DISPATCH_BACKOFF_CAP_SECONDS": str(config.dispatch_backoff_cap_seconds),
             },
         )
         claims_arn = bucket.arn_for_objects(f"{config.incoming_prefix}*")
         worker_grants: list[Grant] = [
             ("ReadClaimVersions", ["s3:GetObjectVersion"], claims_arn),
-            ("ChangeJobState", ["dynamodb:UpdateItem"], table.table_arn),
+            ("ChangeJobState", ["dynamodb:GetItem", "dynamodb:UpdateItem"], table.table_arn),
+            ("AddHistory", ["dynamodb:PutItem"], audit_table.table_arn),
             (
                 "ConsumeQueue",
                 ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"],

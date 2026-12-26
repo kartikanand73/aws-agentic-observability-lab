@@ -1,5 +1,6 @@
 """The worker's side of the agent call, inside the real pipeline with a fake AgentCore."""
 
+import hashlib
 import io
 import json
 from decimal import Decimal
@@ -9,6 +10,7 @@ import pytest
 from processing import handler as worker_module
 from processing.agentcore import AgentCoreAnalyzer
 from processing.analyzer import DeterministicAnalyzer
+from shared.claim_rules import TOOL_RESULTS, percent, policy_rules, tool_evidence
 from shared.models import Claim
 from tests.unit import test_processing_pipeline as phase2
 
@@ -35,18 +37,25 @@ class FakeAgentCore:
             VersionId=request["source_version_id"],
         )["Body"].read()
         claim = Claim.model_validate_json(body)
+        limit = Decimal("5000.00")
+        rules = policy_rules(claim, limit)
+        flagged = not all(rule.passed for rule in rules)
+        digest = hashlib.sha256(body).hexdigest()
         analysis = {
             "claim_id": claim.claim_id,
             "claim_type": claim.claim_type.value,
             "line_count": len(claim.lines),
             "total_charge_amount": str(claim.total_charge_amount),
             "review_limit": "5000.00",
-            "percent_of_limit": "6.0",
+            "percent_of_limit": str(percent(claim.total_charge_amount, limit)),
             "summary": "A short summary.",
-            "policy_rules": [{"rule": "r", "passed": True, "detail": "d"}],
-            "needs_investigation": False,
-            "investigation_items": [],
-            "tools_used": ["read_claim", "analyze_claim", "check_policy_rules"],
+            "policy_rules": [rule.model_dump() for rule in rules],
+            "needs_investigation": flagged,
+            "investigation_items": ["Check the failed rule."] if flagged else [],
+            "tools_used": list(TOOL_RESULTS),
+            "tool_evidence": [
+                tool_evidence(name, claim, digest, limit).model_dump() for name in TOOL_RESULTS
+            ],
             "model_id": "test-model",
             "input_tokens": 100,
             "output_tokens": 10,

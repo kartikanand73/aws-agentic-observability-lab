@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from processing.agentcore import AgentCoreAnalyzer
 from processing.analyzer import ClaimAnalyzer, DeterministicAnalyzer
 from processing.service import Delivery, ProcessingService, WorkerSettings
+from shared.audit import audit_log_from_env
 from shared.correlation import correlation_id_for_message
 from shared.job_store import JobStore
 from shared.messages import ProcessingMessage
@@ -57,7 +58,7 @@ def get_service() -> ProcessingService:
     )
     table = boto3.resource("dynamodb", config=config).Table(os.environ["TABLE_NAME"])
     return ProcessingService(
-        JobStore(table),
+        JobStore(table, audit=audit_log_from_env()),
         boto3.client("s3", config=config),
         build_analyzer(),
         WorkerSettings(

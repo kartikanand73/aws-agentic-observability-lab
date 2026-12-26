@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from ingestion.repository import JobRepository
 from ingestion.service import IngestionService
 from shared import metrics
+from shared.audit import audit_log_from_env
 from shared.correlation import correlation_id_for_message, correlation_id_for_object
 from shared.models import S3ObjectCreatedEvent, safe_errors
 from shared.structured_logging import get_logger, log_context
@@ -40,7 +41,7 @@ def get_service() -> IngestionService:
     table = boto3.resource("dynamodb", config=config).Table(os.environ["TABLE_NAME"])
     return IngestionService(
         boto3.client("s3", config=config),
-        JobRepository(table),
+        JobRepository(table, audit_log_from_env()),
         environment=os.environ["ENVIRONMENT"],
         max_object_bytes=int(os.environ["MAX_OBJECT_BYTES"]),
     )

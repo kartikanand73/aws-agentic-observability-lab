@@ -44,14 +44,15 @@ class IngestionStack(cdk.Stack):
         bucket = self._bucket()
         queue, dlq, events_dlq = self._queues()
         table = self._table()
+        audit_table = self._audit_table()
         self.powertools_layer = lambda_.LayerVersion.from_layer_version_arn(
             self, "PowertoolsLayer", POWERTOOLS_LAYER_ARN
         )
         log_group = function_log_group(
             self, "IngestionLogs", f"{config.prefix}-ingestion", config.log_retention_days
         )
-        role = self._role(bucket, queue, table, log_group)
-        function = self._function(role, table, log_group)
+        role = self._role(bucket, queue, table, audit_table, log_group)
+        function = self._function(role, table, audit_table, log_group)
 
         lambda_.EventSourceMapping(
             self,
@@ -71,6 +72,7 @@ class IngestionStack(cdk.Stack):
             config=config,
             bucket=bucket,
             table=table,
+            audit_table=audit_table,
             layer=self.powertools_layer,
             agent_runtime_arn=agent.runtime_arn,
         )
@@ -80,6 +82,7 @@ class IngestionStack(cdk.Stack):
             "Observability",
             config=config,
             table=table,
+            bucket=bucket,
             layer=self.powertools_layer,
             ingestion=function,
             dispatcher=processing.dispatcher,
@@ -99,6 +102,7 @@ class IngestionStack(cdk.Stack):
             "DlqUrl": dlq.queue_url,
             "EventsDlqUrl": events_dlq.queue_url,
             "TableName": table.table_name,
+            "AuditTableName": audit_table.table_name,
             "FunctionName": function.function_name,
             "LogGroupName": log_group.log_group_name,
             "RuleName": rule.rule_name,
@@ -184,8 +188,30 @@ class IngestionStack(cdk.Stack):
         )
         return table
 
+    def _audit_table(self) -> dynamodb.Table:
+        """One record per state change. No role may update or delete records; TTL removes them."""
+        return dynamodb.Table(
+            self,
+            "AuditTable",
+            table_name=f"{self.config.prefix}-job-history",
+            partition_key=dynamodb.Attribute(name="job_id", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="sequence", type=dynamodb.AttributeType.NUMBER),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            encryption=dynamodb.TableEncryption.DEFAULT,
+            point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(
+                point_in_time_recovery_enabled=True
+            ),
+            time_to_live_attribute="expires_at",
+            removal_policy=cdk.RemovalPolicy.DESTROY,
+        )
+
     def _role(
-        self, bucket: s3.Bucket, queue: sqs.Queue, table: dynamodb.Table, log_group: logs.LogGroup
+        self,
+        bucket: s3.Bucket,
+        queue: sqs.Queue,
+        table: dynamodb.Table,
+        audit_table: dynamodb.Table,
+        log_group: logs.LogGroup,
     ) -> iam.Role:
         role = iam.Role(
             self,
@@ -200,6 +226,7 @@ class IngestionStack(cdk.Stack):
                 bucket.arn_for_objects(f"{self.config.incoming_prefix}*"),
             ),
             ("CreateJobs", ["dynamodb:PutItem"], table.table_arn),
+            ("AddHistory", ["dynamodb:PutItem"], audit_table.table_arn),
             (
                 "ConsumeQueue",
                 ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"],
@@ -214,7 +241,11 @@ class IngestionStack(cdk.Stack):
         return role
 
     def _function(
-        self, role: iam.Role, table: dynamodb.Table, log_group: logs.LogGroup
+        self,
+        role: iam.Role,
+        table: dynamodb.Table,
+        audit_table: dynamodb.Table,
+        log_group: logs.LogGroup,
     ) -> lambda_.Function:
         return python_function(
             self,
@@ -229,6 +260,8 @@ class IngestionStack(cdk.Stack):
             environment={
                 "TABLE_NAME": table.table_name,
                 "ENVIRONMENT": self.config.env_name,
+                "AUDIT_TABLE_NAME": audit_table.table_name,
+                "AUDIT_RETENTION_DAYS": str(self.config.audit_retention_days),
                 "MAX_OBJECT_BYTES": str(self.config.max_object_bytes),
             },
         )
