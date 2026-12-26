@@ -147,3 +147,15 @@ possible a fault causes a real AWS error, not a simulated one.
 
 **41. Alert subscriptions live outside CDK.** An email address doesn't belong in the repository, and a
 deployment must not silently remove someone's alerts.
+
+**42. A job and its history change in one transaction.** Neither can exist without the other. Workers need
+`GetItem` for this, but no role can update or delete history. Records expire after 30 days.
+
+**43. Failed sends are treated by kind.** Definite failures release the job with a growing, partly random delay.
+Unclear ones keep the lease, because the message may have arrived. After 8 attempts the job is `FAILED`.
+
+**44. The check for missing uploads only reports.** A person starts recovery, which uses the normal queue. Automatic
+recovery could repeat whatever caused the loss.
+
+**45. The worker recomputes the agent's facts.** Totals, rules, flags and tool results must match exactly. The
+model's wording can't be proven, so unknown numbers in it raise a metric and refuse nothing.

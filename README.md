@@ -11,6 +11,8 @@ through its functions, their logs and traces, and the database. All claims are s
   policy rules with tools, and writes a summary with points to investigate.
 - **Phase 4:** metrics, a dashboard, alarms, a check for stuck jobs, model cost per claim, and ten failures
   demonstrated in AWS.
+- **Phase 5 (in progress):** limited retries with growing delays, a history of every job change, detection of
+  uploads that never became a job, and independent checks on the agent's answer
 
 ```mermaid
 flowchart LR
@@ -31,6 +33,7 @@ flowchart LR
 - [Runbook: investigate, recover and replay](docs/runbook.md)
 - [Metrics and cost](docs/metrics.md)
 - [Phase 4 evidence: ten live failures](docs/phase-4-evidence.md)
+- [Phase 5 evidence: part 1](docs/phase-5-evidence.md)
 
 The agent does not make coverage decisions.
 
