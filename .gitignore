@@ -6,3 +6,15 @@ __pycache__/
 .ruff_cache/
 .coverage
 build/
+
+# Terraform. The lock file (.terraform.lock.hcl) is committed.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+terraform/backend.tf
+crash.log
+
+# Exported evidence before it is cleaned for docs/
+evidence/

@@ -1,0 +1,1934 @@
+{
+ "start": "-PT3H",
+ "periodOverride": "auto",
+ "widgets": [
+  {
+   "type": "text",
+   "width": 24,
+   "height": 3,
+   "x": 0,
+   "y": 0,
+   "properties": {
+    "markdown": "# ${prefix}: claims pipeline\n**[AWS]** = published by the AWS service. **[App]** = published by our code, namespace `AgenticObservabilityLab`. Synthetic data only. To follow one claim, search its correlation ID in Logs Insights (docs/runbook.md).",
+    "background": "transparent"
+   }
+  },
+  {
+   "type": "alarm",
+   "width": 24,
+   "height": 6,
+   "x": 0,
+   "y": 3,
+   "properties": {
+    "title": "System health: alarms",
+    "alarms": [
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-ingestion-dlq-not-empty",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-events-dlq-not-empty",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-processing-dlq-not-empty",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-ingestion-queue-age",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-processing-queue-age",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-ingestion-errors",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-ingestion-throttles",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-dispatcher-errors",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-dispatcher-throttles",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-processor-errors",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-processor-throttles",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-reconciler-errors",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-reconciler-throttles",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-dispatcher-not-running",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-reconciler-not-running",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-agent-failures",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-agent-latency",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-stale-jobs",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-jobs-failed",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-publish-failures",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-missing-ingestions",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-dynamodb-throttles",
+     "arn:aws:cloudwatch:${region}:${account}:alarm:${prefix}-end-to-end-latency"
+    ]
+   }
+  },
+  {
+   "type": "text",
+   "width": 24,
+   "height": 1,
+   "x": 0,
+   "y": 9,
+   "properties": {
+    "markdown": "## Business operations",
+    "background": "transparent"
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 4,
+   "x": 0,
+   "y": 10,
+   "properties": {
+    "view": "singleValue",
+    "title": "[App] Claims in this time range",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "ClaimsReceived",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-ingestion",
+      {
+       "label": "Received",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsCompleted",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "Completed",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "ClaimsRejected",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-ingestion",
+      {
+       "label": "Rejected",
+       "stat": "Sum"
+      }
+     ],
+     [
+      {
+       "label": "Failed",
+       "expression": "FILL(jobsFailed0, 0) + FILL(jobsFailed1, 0)"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsFailed",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "JobsFailed",
+       "id": "jobsFailed0",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsFailed",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-dispatcher",
+      {
+       "label": "JobsFailed",
+       "id": "jobsFailed1",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "setPeriodToTimeRange": true
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 4,
+   "x": 8,
+   "y": 10,
+   "properties": {
+    "view": "singleValue",
+    "title": "[App] Completion rate (completed / finished jobs)",
+    "region": "${region}",
+    "metrics": [
+     [
+      {
+       "label": "Completion rate %",
+       "expression": "IF(FILL(done, 0) + FILL(f0, 0) + FILL(f1, 0) > 0, 100 * FILL(done, 0) / (FILL(done, 0) + FILL(f0, 0) + FILL(f1, 0)))"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsCompleted",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "JobsCompleted",
+       "id": "done",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsFailed",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "JobsFailed",
+       "id": "f0",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsFailed",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-dispatcher",
+      {
+       "label": "JobsFailed",
+       "id": "f1",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "setPeriodToTimeRange": true
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 4,
+   "x": 16,
+   "y": 10,
+   "properties": {
+    "view": "singleValue",
+    "title": "[App] Pending jobs now",
+    "region": "${region}",
+    "metrics": [
+     [
+      {
+       "label": "Pending jobs",
+       "expression": "s0 + s1 + s2 + s3"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsInState",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-reconciler",
+      "state",
+      "INGESTED",
+      {
+       "label": "JobsInState",
+       "id": "s0",
+       "visible": false,
+       "stat": "Maximum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsInState",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-reconciler",
+      "state",
+      "DISPATCHING",
+      {
+       "label": "JobsInState",
+       "id": "s1",
+       "visible": false,
+       "stat": "Maximum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsInState",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-reconciler",
+      "state",
+      "QUEUED",
+      {
+       "label": "JobsInState",
+       "id": "s2",
+       "visible": false,
+       "stat": "Maximum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsInState",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-reconciler",
+      "state",
+      "PROCESSING",
+      {
+       "label": "JobsInState",
+       "id": "s3",
+       "visible": false,
+       "stat": "Maximum"
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 0,
+   "y": 14,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[App] Claims over time",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "ClaimsReceived",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-ingestion",
+      {
+       "label": "Received",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsCompleted",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "Completed",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "ClaimsRejected",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-ingestion",
+      {
+       "label": "Rejected",
+       "stat": "Sum"
+      }
+     ],
+     [
+      {
+       "label": "Failed",
+       "expression": "FILL(jobsFailed0, 0) + FILL(jobsFailed1, 0)"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsFailed",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "JobsFailed",
+       "id": "jobsFailed0",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsFailed",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-dispatcher",
+      {
+       "label": "JobsFailed",
+       "id": "jobsFailed1",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 8,
+   "y": 14,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[App] End-to-end latency",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "EndToEndLatency",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "P50",
+       "stat": "p50"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "EndToEndLatency",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "P95",
+       "stat": "p95"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "EndToEndLatency",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "P99",
+       "stat": "p99"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "ms",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 16,
+   "y": 14,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[App] Where the time goes (p50)",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "IngestionLatency",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-ingestion",
+      {
+       "label": "IngestionLatency",
+       "stat": "p50"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "SchedulingWaitTime",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-dispatcher",
+      {
+       "label": "SchedulingWaitTime",
+       "stat": "p50"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "QueueWaitTime",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "QueueWaitTime",
+       "stat": "p50"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "WorkerProcessingLatency",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "WorkerProcessingLatency",
+       "stat": "p50"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "ms",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "text",
+   "width": 24,
+   "height": 1,
+   "x": 0,
+   "y": 20,
+   "properties": {
+    "markdown": "## Infrastructure",
+    "background": "transparent"
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 0,
+   "y": 21,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[AWS] Lambda invocations",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AWS/Lambda",
+      "Invocations",
+      "FunctionName",
+      "${prefix}-ingestion",
+      {
+       "label": "ingestion",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Invocations",
+      "FunctionName",
+      "${prefix}-dispatcher",
+      {
+       "label": "dispatcher",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Invocations",
+      "FunctionName",
+      "${prefix}-processor",
+      {
+       "label": "processor",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Invocations",
+      "FunctionName",
+      "${prefix}-reconciler",
+      {
+       "label": "reconciler",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 8,
+   "y": 21,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[AWS] Lambda errors",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AWS/Lambda",
+      "Errors",
+      "FunctionName",
+      "${prefix}-ingestion",
+      {
+       "label": "ingestion",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Errors",
+      "FunctionName",
+      "${prefix}-dispatcher",
+      {
+       "label": "dispatcher",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Errors",
+      "FunctionName",
+      "${prefix}-processor",
+      {
+       "label": "processor",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Errors",
+      "FunctionName",
+      "${prefix}-reconciler",
+      {
+       "label": "reconciler",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 16,
+   "y": 21,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[AWS] Lambda throttles",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AWS/Lambda",
+      "Throttles",
+      "FunctionName",
+      "${prefix}-ingestion",
+      {
+       "label": "ingestion",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Throttles",
+      "FunctionName",
+      "${prefix}-dispatcher",
+      {
+       "label": "dispatcher",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Throttles",
+      "FunctionName",
+      "${prefix}-processor",
+      {
+       "label": "processor",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Throttles",
+      "FunctionName",
+      "${prefix}-reconciler",
+      {
+       "label": "reconciler",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 0,
+   "y": 27,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[AWS] Lambda duration (p95)",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AWS/Lambda",
+      "Duration",
+      "FunctionName",
+      "${prefix}-ingestion",
+      {
+       "label": "ingestion",
+       "stat": "p95"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Duration",
+      "FunctionName",
+      "${prefix}-dispatcher",
+      {
+       "label": "dispatcher",
+       "stat": "p95"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Duration",
+      "FunctionName",
+      "${prefix}-processor",
+      {
+       "label": "processor",
+       "stat": "p95"
+      }
+     ],
+     [
+      "AWS/Lambda",
+      "Duration",
+      "FunctionName",
+      "${prefix}-reconciler",
+      {
+       "label": "reconciler",
+       "stat": "p95"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "ms",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 8,
+   "y": 27,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[AWS] Queue depth",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AWS/SQS",
+      "ApproximateNumberOfMessagesVisible",
+      "QueueName",
+      "${prefix}-ingestion",
+      {
+       "label": "ingestion",
+       "stat": "Maximum"
+      }
+     ],
+     [
+      "AWS/SQS",
+      "ApproximateNumberOfMessagesVisible",
+      "QueueName",
+      "${prefix}-processing",
+      {
+       "label": "processing",
+       "stat": "Maximum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 16,
+   "y": 27,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[AWS] Oldest message",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AWS/SQS",
+      "ApproximateAgeOfOldestMessage",
+      "QueueName",
+      "${prefix}-ingestion",
+      {
+       "label": "ingestion",
+       "stat": "Maximum"
+      }
+     ],
+     [
+      "AWS/SQS",
+      "ApproximateAgeOfOldestMessage",
+      "QueueName",
+      "${prefix}-processing",
+      {
+       "label": "processing",
+       "stat": "Maximum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "seconds",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 0,
+   "y": 33,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[AWS] Dead-letter queues",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AWS/SQS",
+      "ApproximateNumberOfMessagesVisible",
+      "QueueName",
+      "${prefix}-ingestion-dlq",
+      {
+       "label": "ingestion",
+       "stat": "Maximum"
+      }
+     ],
+     [
+      "AWS/SQS",
+      "ApproximateNumberOfMessagesVisible",
+      "QueueName",
+      "${prefix}-events-dlq",
+      {
+       "label": "events",
+       "stat": "Maximum"
+      }
+     ],
+     [
+      "AWS/SQS",
+      "ApproximateNumberOfMessagesVisible",
+      "QueueName",
+      "${prefix}-processing-dlq",
+      {
+       "label": "processing",
+       "stat": "Maximum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 8,
+   "y": 33,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[AWS] DynamoDB throttles and server errors",
+    "region": "${region}",
+    "metrics": [
+     [
+      {
+       "label": "Throttled requests",
+       "expression": "FILL(tableReads, 0) + FILL(tableWrites, 0) + FILL(indexReads, 0) + FILL(indexWrites, 0)"
+      }
+     ],
+     [
+      "AWS/DynamoDB",
+      "ReadThrottleEvents",
+      "TableName",
+      "${prefix}-jobs",
+      {
+       "id": "tableReads",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/DynamoDB",
+      "WriteThrottleEvents",
+      "TableName",
+      "${prefix}-jobs",
+      {
+       "id": "tableWrites",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/DynamoDB",
+      "ReadThrottleEvents",
+      "GlobalSecondaryIndexName",
+      "status-created-at-index",
+      "TableName",
+      "${prefix}-jobs",
+      {
+       "id": "indexReads",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/DynamoDB",
+      "WriteThrottleEvents",
+      "GlobalSecondaryIndexName",
+      "status-created-at-index",
+      "TableName",
+      "${prefix}-jobs",
+      {
+       "id": "indexWrites",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/DynamoDB",
+      "SystemErrors",
+      "Operation",
+      "PutItem",
+      "TableName",
+      "${prefix}-jobs",
+      {
+       "label": "Errors: PutItem",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/DynamoDB",
+      "SystemErrors",
+      "Operation",
+      "UpdateItem",
+      "TableName",
+      "${prefix}-jobs",
+      {
+       "label": "Errors: UpdateItem",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/DynamoDB",
+      "SystemErrors",
+      "Operation",
+      "Query",
+      "TableName",
+      "${prefix}-jobs",
+      {
+       "label": "Errors: Query",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 16,
+   "y": 33,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[AWS] Scheduler (all schedules in the account's default group)",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AWS/Scheduler",
+      "InvocationAttemptCount",
+      "ScheduleGroup",
+      "default",
+      {
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Scheduler",
+      "TargetErrorCount",
+      "ScheduleGroup",
+      "default",
+      {
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Scheduler",
+      "InvocationDroppedCount",
+      "ScheduleGroup",
+      "default",
+      {
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "text",
+   "width": 24,
+   "height": 1,
+   "x": 0,
+   "y": 39,
+   "properties": {
+    "markdown": "## AgentCore",
+    "background": "transparent"
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 0,
+   "y": 40,
+   "properties": {
+    "view": "timeSeries",
+    "title": "Agent invocations",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "AgentInvocations",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "[App] calls by the worker",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Bedrock-AgentCore",
+      "Invocations",
+      "Name",
+      "${agent_name}::DEFAULT",
+      "Operation",
+      "InvokeAgentRuntime",
+      "Resource",
+      "${agent_runtime_arn}",
+      {
+       "label": "[AWS] received by AgentCore",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 8,
+   "y": 40,
+   "properties": {
+    "view": "timeSeries",
+    "title": "Agent invocation latency",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "AgentInvocationLatency",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "[App] P50",
+       "stat": "p50"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "AgentInvocationLatency",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "[App] P95",
+       "stat": "p95"
+      }
+     ],
+     [
+      "AWS/Bedrock-AgentCore",
+      "Latency",
+      "Name",
+      "${agent_name}::DEFAULT",
+      "Operation",
+      "InvokeAgentRuntime",
+      "Resource",
+      "${agent_runtime_arn}",
+      {
+       "label": "[AWS] P95",
+       "stat": "p95"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "ms",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 16,
+   "y": 40,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[App] Agent error rate",
+    "region": "${region}",
+    "metrics": [
+     [
+      {
+       "label": "Failed or refused %",
+       "expression": "IF(calls > 0, 100 * failures / calls)"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "AgentInvocations",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "AgentInvocations",
+       "id": "calls",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "AgentFailures",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "AgentFailures",
+       "id": "failures",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "%",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 0,
+   "y": 46,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[App] Unsupported numbers in summaries",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "UnsupportedSummaryFigures",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "Numbers matching no fact",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 8,
+   "y": 46,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[App] Model and tool calls",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "ModelCalls",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-claim-agent",
+      {
+       "label": "Model calls",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "ToolCalls",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-claim-agent",
+      "tool",
+      "read_claim",
+      {
+       "label": "read_claim",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "ToolCalls",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-claim-agent",
+      "tool",
+      "analyze_claim",
+      {
+       "label": "analyze_claim",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "ToolCalls",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-claim-agent",
+      "tool",
+      "check_policy_rules",
+      {
+       "label": "check_policy_rules",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 4,
+   "x": 16,
+   "y": 46,
+   "properties": {
+    "view": "singleValue",
+    "title": "[App] Tokens in this time range",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "AgentInputTokens",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-claim-agent",
+      {
+       "label": "Input",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "AgentOutputTokens",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-claim-agent",
+      {
+       "label": "Output",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "setPeriodToTimeRange": true
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 4,
+   "x": 0,
+   "y": 52,
+   "properties": {
+    "view": "singleValue",
+    "title": "[App] Estimated MODEL cost, USD (not total cost)",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "EstimatedModelCost",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-claim-agent",
+      {
+       "label": "Tokens x list price",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "setPeriodToTimeRange": true
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 8,
+   "y": 52,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[AWS] AgentCore errors and throttles",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AWS/Bedrock-AgentCore",
+      "SystemErrors",
+      "Name",
+      "${agent_name}::DEFAULT",
+      "Operation",
+      "InvokeAgentRuntime",
+      "Resource",
+      "${agent_runtime_arn}",
+      {
+       "label": "SystemErrors",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Bedrock-AgentCore",
+      "UserErrors",
+      "Name",
+      "${agent_name}::DEFAULT",
+      "Operation",
+      "InvokeAgentRuntime",
+      "Resource",
+      "${agent_runtime_arn}",
+      {
+       "label": "UserErrors",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Bedrock-AgentCore",
+      "Throttles",
+      "Name",
+      "${agent_name}::DEFAULT",
+      "Operation",
+      "InvokeAgentRuntime",
+      "Resource",
+      "${agent_runtime_arn}",
+      {
+       "label": "Throttles",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 16,
+   "y": 52,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[AWS] AgentCore runtime use (up to 60 minutes late)",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AWS/Bedrock-AgentCore",
+      "CPUUsed-vCPUHours",
+      "Resource",
+      "${agent_runtime_arn}",
+      "Service",
+      "AgentCore.Runtime",
+      {
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AWS/Bedrock-AgentCore",
+      "MemoryUsed-GBHours",
+      "Resource",
+      "${agent_runtime_arn}",
+      "Service",
+      "AgentCore.Runtime",
+      {
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "text",
+   "width": 24,
+   "height": 1,
+   "x": 0,
+   "y": 58,
+   "properties": {
+    "markdown": "## Workflow reliability",
+    "background": "transparent"
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 0,
+   "y": 59,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[App] Duplicates ignored",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "DuplicateEvents",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-ingestion",
+      {
+       "label": "Upload events",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "DuplicateProcessingAttempts",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "Processing attempts",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 8,
+   "y": 59,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[App] Worker attempts by outcome",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "ProcessingAttempts",
+      "environment",
+      "${environment}",
+      "outcome",
+      "completed",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "completed",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "ProcessingAttempts",
+      "environment",
+      "${environment}",
+      "outcome",
+      "retry",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "retry",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "ProcessingAttempts",
+      "environment",
+      "${environment}",
+      "outcome",
+      "failed",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "failed",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "ProcessingAttempts",
+      "environment",
+      "${environment}",
+      "outcome",
+      "duplicate",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "duplicate",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "ProcessingAttempts",
+      "environment",
+      "${environment}",
+      "outcome",
+      "discarded",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "discarded",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 16,
+   "y": 59,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[App] Recovered jobs and send failures",
+    "region": "${region}",
+    "metrics": [
+     [
+      {
+       "label": "Recovered",
+       "expression": "FILL(jobsRecovered0, 0) + FILL(jobsRecovered1, 0)"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsRecovered",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "JobsRecovered",
+       "id": "jobsRecovered0",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsRecovered",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-dispatcher",
+      {
+       "label": "JobsRecovered",
+       "id": "jobsRecovered1",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "PublishFailures",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-dispatcher",
+      {
+       "label": "Failed sends",
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "PublishFailuresByKind",
+      "environment",
+      "${environment}",
+      "kind",
+      "permanent",
+      "service",
+      "${prefix}-dispatcher",
+      {
+       "label": "Refused for good",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 0,
+   "y": 65,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[App] Stale jobs and missing uploads",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "StaleJobs",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-reconciler",
+      {
+       "label": "Stale jobs",
+       "stat": "Maximum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "MissingIngestions",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-reconciler",
+      {
+       "label": "Uploads with no job",
+       "stat": "Maximum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "label": "",
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 6,
+   "x": 8,
+   "y": 65,
+   "properties": {
+    "view": "timeSeries",
+    "title": "[App] Unfinished jobs by state",
+    "region": "${region}",
+    "stacked": true,
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "JobsInState",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-reconciler",
+      "state",
+      "INGESTED",
+      {
+       "label": "INGESTED",
+       "stat": "Maximum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsInState",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-reconciler",
+      "state",
+      "DISPATCHING",
+      {
+       "label": "DISPATCHING",
+       "stat": "Maximum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsInState",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-reconciler",
+      "state",
+      "QUEUED",
+      {
+       "label": "QUEUED",
+       "stat": "Maximum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsInState",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-reconciler",
+      "state",
+      "PROCESSING",
+      {
+       "label": "PROCESSING",
+       "stat": "Maximum"
+      }
+     ]
+    ],
+    "yAxis": {
+     "left": {
+      "min": 0,
+      "showUnits": false
+     }
+    }
+   }
+  },
+  {
+   "type": "metric",
+   "width": 8,
+   "height": 4,
+   "x": 16,
+   "y": 65,
+   "properties": {
+    "view": "singleValue",
+    "title": "[App] Finished jobs in this time range",
+    "region": "${region}",
+    "metrics": [
+     [
+      "AgenticObservabilityLab",
+      "JobsCompleted",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "COMPLETED",
+       "stat": "Sum"
+      }
+     ],
+     [
+      {
+       "label": "FAILED",
+       "expression": "FILL(jobsFailed0, 0) + FILL(jobsFailed1, 0)"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsFailed",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-processor",
+      {
+       "label": "JobsFailed",
+       "id": "jobsFailed0",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "JobsFailed",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-dispatcher",
+      {
+       "label": "JobsFailed",
+       "id": "jobsFailed1",
+       "visible": false,
+       "stat": "Sum"
+      }
+     ],
+     [
+      "AgenticObservabilityLab",
+      "ClaimsRejected",
+      "environment",
+      "${environment}",
+      "service",
+      "${prefix}-ingestion",
+      {
+       "label": "REJECTED",
+       "stat": "Sum"
+      }
+     ]
+    ],
+    "setPeriodToTimeRange": true
+   }
+  }
+ ]
+}

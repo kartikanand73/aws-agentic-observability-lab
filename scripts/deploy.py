@@ -11,6 +11,7 @@ from botocore.exceptions import ClientError
 
 from scripts import build_agent
 from scripts._common import REGION, cdk, connect, outputs, parser, stack_name
+from scripts.tf import terraform_owns
 
 
 def main() -> None:
@@ -37,6 +38,8 @@ def main() -> None:
     )
     args = cli.parse_args()
     session, account = connect(args)
+    if terraform_owns(session, args.env):
+        raise SystemExit(f"Terraform manages {args.env!r}. Use another --env, or destroy it first")
     build_agent.main()
 
     try:

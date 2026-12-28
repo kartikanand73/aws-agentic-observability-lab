@@ -11,8 +11,8 @@ through its functions, their logs and traces, and the database. All claims are s
   policy rules with tools, and writes a summary with points to investigate.
 - **Phase 4:** metrics, a dashboard, alarms, a check for stuck jobs, model cost per claim, and ten failures
   demonstrated in AWS.
-- **Phase 5 (in progress):** limited retries with growing delays, a history of every job change, detection of
-  uploads that never became a job, and independent checks on the agent's answer
+- **Phase 5:** OpenTelemetry with links between traces, limited retries with growing delays, a history of every
+  job change, detection of lost uploads, independent checks on the agent's answer, a Terraform version, and CI
 
 ```mermaid
 flowchart LR
@@ -33,7 +33,10 @@ flowchart LR
 - [Runbook: investigate, recover and replay](docs/runbook.md)
 - [Metrics and cost](docs/metrics.md)
 - [Phase 4 evidence: ten live failures](docs/phase-4-evidence.md)
-- [Phase 5 evidence: part 1](docs/phase-5-evidence.md)
+- [Phase 5 evidence](docs/phase-5-evidence.md)
+- [Deploy with Terraform](docs/terraform-deployment.md) and [how it compares with CDK](docs/cdk-vs-terraform.md)
+- [Tear down and bring back](docs/teardown.md)
+- [Enterprise practices and what is missing](docs/enterprise-best-practices.md)
 
 The agent does not make coverage decisions.
 
@@ -46,6 +49,8 @@ The agent does not make coverage decisions.
 
 Commands below work in PowerShell, cmd and bash.
 
+To deploy with Terraform instead, see [terraform-deployment.md](docs/terraform-deployment.md).
+
 ## Test locally
 
 ```sh
@@ -55,7 +60,8 @@ uv run ruff check .
 uv run mypy src infra scripts agent app.py
 ```
 
-Tests use fake credentials and in-memory AWS services.
+Tests use fake credentials and in-memory AWS services. GitHub Actions runs the same checks on every push, plus CDK
+synth, the CDK-Terraform comparison, a secret scan and a vulnerability scan. It has no AWS access and deploys nothing.
 
 ## Deploy
 
@@ -76,9 +82,11 @@ and region.
 | `--log-retention-days` | `14` | Any value CloudWatch accepts, up to 365 |
 | `--analyzer` | `agentcore` | `deterministic` turns the agent off |
 | `--fault-injection` | off | Allows the deliberate failures below; `dev` only |
+| `--otel` | `all` | Functions on OpenTelemetry; `none` goes back to the X-Ray SDK |
 | `--profile` | none | AWS profile |
 
-Alarms notify nobody until you [subscribe an email address](docs/runbook.md#get-notified-by-email).
+Alarms are switched off for now with `alarms_enabled` in `cdk.json`. Set it to `true` and deploy to bring back all 23.
+They notify nobody until you [subscribe an email address](docs/runbook.md#get-notified-by-email).
 
 The review threshold is `claim_review_threshold` in `cdk.json` (default `5000.00`).
 
@@ -113,12 +121,15 @@ malformed message to reach the DLQ. Add `--skip-dlq` to skip that wait.
 
 ```sh
 uv run python -m scripts.deploy --fault-injection
-uv run python -m scripts.failure_experiments --evidence phase4.json
+uv run python -m scripts.failure_experiments --evidence failures.json
 uv run python -m scripts.deploy
 ```
 
-Causes ten failures in the real environment and checks detection, alarms and recovery. It takes about 80
-minutes and pauses the dispatcher for part of that time. **The last command turns the failures off again.**
+Causes thirteen failures in the real environment and checks detection, alarms and recovery. It takes about 90
+minutes, makes about 18 agent calls and pauses the dispatcher for part of that time. **The last command turns the
+failures off again.**
+
+`scripts.alarm_tests` sets off four more alarms in about 30 minutes, without agent calls.
 
 ## Cost report
 
@@ -147,7 +158,7 @@ Find the cause first by searching the logs for the message's `sqs_message_id`. T
 - **Processing DLQ:** the job is normally already `FAILED`, with a `failure_code`. That state is
   final, so a redriven message is dropped as a duplicate. To run the claim again, upload it again.
 
-Redriving is safe because processing is idempotent. No alarms are configured yet.
+Redriving is safe because processing is idempotent. All three dead-letter queues have an alarm.
 
 ## Pause processing
 

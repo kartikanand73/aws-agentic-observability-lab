@@ -7,6 +7,7 @@ Widget titles say where a number comes from: [AWS] is a metric the service publi
 from collections.abc import Mapping, Sequence
 
 import aws_cdk as cdk
+from aws_cdk import aws_budgets as budgets
 from aws_cdk import aws_cloudwatch as cw
 from aws_cdk import aws_cloudwatch_actions as actions
 from aws_cdk import aws_dynamodb as dynamodb
@@ -17,7 +18,7 @@ from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
-from infra.config import EnvConfig
+from infra.config import PROJECT, EnvConfig
 from infra.functions import function_with_role, run_on_schedule
 from infra.processing import STATUS_INDEX
 from shared.metric_catalog import CATALOG, NAMESPACE
@@ -63,7 +64,9 @@ class Observability(Construct):
         }
         self.topic = self._topic()
         self.alarms: list[cw.Alarm] = []
-        self._add_alarms()
+        if config.alarms_enabled:
+            self._add_alarms()
+            self._budget()
         dashboard = self._dashboard()
         self.outputs = {
             "AlertTopicArn": self.topic.topic_arn,
@@ -239,6 +242,50 @@ class Observability(Construct):
         )
         return topic
 
+    def _budget(self) -> None:
+        """Counts resources with this lab's project tag. Alerts only: it never stops anything."""
+        self.topic.add_to_resource_policy(
+            iam.PolicyStatement(
+                sid="AllowBudgetsInThisAccount",
+                principals=[iam.ServicePrincipal("budgets.amazonaws.com")],
+                actions=["sns:Publish"],
+                resources=[self.topic.topic_arn],
+                conditions={"StringEquals": {"aws:SourceAccount": cdk.Stack.of(self).account}},
+            )
+        )
+        budget = budgets.CfnBudget(
+            self,
+            "Budget",
+            budget=budgets.CfnBudget.BudgetDataProperty(
+                budget_name=f"{self._config.prefix}-monthly",
+                budget_type="COST",
+                time_unit="MONTHLY",
+                budget_limit=budgets.CfnBudget.SpendProperty(
+                    amount=self._config.monthly_budget_usd, unit="USD"
+                ),
+                cost_filters={"TagKeyValue": [f"user:project${PROJECT}"]},
+            ),
+            notifications_with_subscribers=[
+                budgets.CfnBudget.NotificationWithSubscribersProperty(
+                    notification=budgets.CfnBudget.NotificationProperty(
+                        comparison_operator="GREATER_THAN",
+                        notification_type=kind,
+                        threshold=percent,
+                        threshold_type="PERCENTAGE",
+                    ),
+                    subscribers=[
+                        budgets.CfnBudget.SubscriberProperty(
+                            address=self.topic.topic_arn, subscription_type="SNS"
+                        )
+                    ],
+                )
+                for percent, kind in ((50, "ACTUAL"), (80, "ACTUAL"), (100, "FORECASTED"))
+            ],
+        )
+        # AWS sends a test message at creation, so its permission must exist first.
+        policy = self.topic.node.find_child("Policy").node.default_child
+        budget.add_resource_dependency(policy)  # type: ignore[arg-type]
+
     # --- alarms ---
 
     def _alarm(
@@ -397,11 +444,12 @@ class Observability(Construct):
                 height=3,
             )
         )
-        dashboard.add_widgets(
-            cw.AlarmStatusWidget(
-                title="System health: alarms", alarms=self.alarms, width=24, height=6
+        if self.alarms:
+            dashboard.add_widgets(
+                cw.AlarmStatusWidget(
+                    title="System health: alarms", alarms=self.alarms, width=24, height=6
+                )
             )
-        )
         for title, widgets in (
             ("Business operations", self._business()),
             ("Infrastructure", self._infrastructure()),

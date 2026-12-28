@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 REGION = "us-east-1"
+PROJECT = "aws-agentic-observability-lab"  # the tag that groups this lab's costs
 POWERTOOLS_LAYER_ARN = (
     f"arn:aws:lambda:{REGION}:017000801446:layer:AWSLambdaPowertoolsPythonV3-python312-arm64:46"
 )
@@ -83,6 +84,7 @@ class EnvConfig:
     ingested_wait_seconds: int = 900  # three missed dispatcher runs
     recovery_grace_seconds: int = 600  # two missed dispatcher runs after a lease ends
     fault_injection: bool = False
+    alarms_enabled: bool = True  # off removes all alarms and the budget alert
 
     # Phase 5: functions that use OpenTelemetry. The rest use the X-Ray SDK.
     otel_functions: tuple[str, ...] = FUNCTIONS
@@ -95,6 +97,7 @@ class EnvConfig:
     intake_grace_seconds: int = 900  # ingestion retries for up to 7.5 minutes
     intake_lookback_hours: int = 168
     intake_max_versions: int = 10_000
+    monthly_budget_usd: int = 10  # sends alerts only; nothing stops at this amount
 
     def __post_init__(self) -> None:
         """Recovery is only safe if a lease outlives the work it protects."""
@@ -181,6 +184,9 @@ def load_config(get_context: Callable[[str], Any]) -> EnvConfig:
     faults = str(get_context("fault_injection") or "false").lower()
     if faults not in ("true", "false"):
         raise ValueError("fault_injection must be true or false")
+    switch = str(get_context("alarms_enabled") or "true").lower()
+    if switch not in ("true", "false"):
+        raise ValueError("alarms_enabled must be true or false")
     # A list in cdk.json, or comma-separated names on the command line. "none" means X-Ray only.
     chosen = get_context("otel_functions")
     if isinstance(chosen, str):
@@ -193,5 +199,6 @@ def load_config(get_context: Callable[[str], Any]) -> EnvConfig:
         analyzer=analyzer,
         alarms=AlarmSettings(**alarms),
         fault_injection=faults == "true",
+        alarms_enabled=switch == "true",
         **(agent_settings if analyzer == "agentcore" else {}),
     )

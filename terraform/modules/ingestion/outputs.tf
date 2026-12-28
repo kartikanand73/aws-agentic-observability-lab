@@ -1,0 +1,10 @@
+output "bucket" { value = aws_s3_bucket.claims.bucket }
+output "queue_url" { value = aws_sqs_queue.this["ingestion"].url }
+output "dlq_url" { value = aws_sqs_queue.this["ingestion-dlq"].url }
+output "events_dlq_url" { value = aws_sqs_queue.this["events-dlq"].url }
+output "jobs_table" { value = aws_dynamodb_table.jobs.name }
+output "history_table" { value = aws_dynamodb_table.history.name }
+output "status_index" { value = "status-created-at-index" }
+output "function_name" { value = module.function.name }
+output "log_group" { value = module.function.log_group }
+output "rule_name" { value = aws_cloudwatch_event_rule.claims.name }

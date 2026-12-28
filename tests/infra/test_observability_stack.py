@@ -105,13 +105,27 @@ def test_retries_do_not_trip_the_queue_age_alarm():
     assert config.alarms.processing_queue_age_seconds > config.processing_visibility_seconds
 
 
-def test_cloudwatch_may_publish_to_the_topic(template):
+def test_only_alarms_and_budgets_of_this_account_may_publish(template):
     [policy] = resources(template, "AWS::SNS::TopicPolicy")
-    statements = {s["Effect"]: s for s in policy["PolicyDocument"]["Statement"]}
-    allow = statements["Allow"]
-    assert allow["Principal"] == {"Service": "cloudwatch.amazonaws.com"}
-    assert allow["Condition"] == {"StringEquals": {"aws:SourceAccount": "123456789012"}}
-    assert statements["Deny"]["Condition"] == {"Bool": {"aws:SecureTransport": "false"}}
+    statements = policy["PolicyDocument"]["Statement"]
+    allowed = [s for s in statements if s["Effect"] == "Allow"]
+    services = {s["Principal"]["Service"] for s in allowed}
+    assert services == {"cloudwatch.amazonaws.com", "budgets.amazonaws.com"}
+    for statement in allowed:
+        assert statement["Condition"] == {"StringEquals": {"aws:SourceAccount": "123456789012"}}
+    [deny] = [s for s in statements if s["Effect"] == "Deny"]
+    assert deny["Condition"] == {"Bool": {"aws:SecureTransport": "false"}}
+
+
+def test_budget_only_alerts(template):
+    [budget] = resources(template, "AWS::Budgets::Budget")
+    assert budget["Budget"]["BudgetLimit"] == {"Amount": 10, "Unit": "USD"}
+    assert budget["Budget"]["CostFilters"] == {
+        "TagKeyValue": ["user:project$aws-agentic-observability-lab"]
+    }
+    kinds = {s["SubscriptionType"] for n in budget["NotificationsWithSubscribers"]
+             for s in n["Subscribers"]}  # fmt: skip
+    assert kinds == {"SNS"}  # no email address in the template
 
 
 def dashboard_text(template):
@@ -179,3 +193,11 @@ def test_docs_cover_every_metric_and_alarm(alarms):
     for name, alarm in alarms.items():
         assert alarm["AlarmDescription"].endswith(f"docs/runbook.md#{name}")
         assert f"### {name}" in runbook
+
+
+def test_alarms_can_be_switched_off():
+    template = build(alarms_enabled="false")
+    assert resources(template, "AWS::CloudWatch::Alarm") == []
+    assert resources(template, "AWS::Budgets::Budget") == []
+    assert resources(template, "AWS::CloudWatch::Dashboard")
+    assert resources(template, "AWS::SNS::Topic")

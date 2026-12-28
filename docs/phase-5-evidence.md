@@ -1,7 +1,8 @@
 # Phase 5 evidence
 
 **Status: in progress.** Measured on 2026-12-26 in `ai-obs-dev`, us-east-1. Times are UTC. All data is
-synthetic. Terraform, GitHub Actions, and evidence export are not built yet.
+synthetic. Terraform is planned but not applied. The
+evidence export and teardown scripts have not been run. Alarms are switched off since 2026-12-28 to save cost.
 
 **Result: 47 of 47 live checks passed**: 13 for the new features (run `bb2da2db`), 13 for the agent (run
 `98e00a47`), and 21 after the move to OpenTelemetry (runs `94031c9e` and `8e2fc0d6`).

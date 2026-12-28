@@ -75,6 +75,7 @@ def test_exact_resource_inventory(template):
         "AWS::SNS::TopicPolicy": 1,
         "AWS::CloudWatch::Alarm": 23,
         "AWS::CloudWatch::Dashboard": 1,
+        "AWS::Budgets::Budget": 1,
     }
 
 

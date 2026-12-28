@@ -5,6 +5,7 @@
     "log_retention_days": 14,
     "claim_review_threshold": "5000.00",
     "analyzer": "agentcore",
-    "@aws-cdk/core:checkSecretUsage": true
+    "@aws-cdk/core:checkSecretUsage": true,
+    "alarms_enabled": "false"
   }
 }

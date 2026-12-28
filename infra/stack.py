@@ -20,7 +20,7 @@ from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
 from infra.agent import ClaimAgent
-from infra.config import POWERTOOLS_LAYER_ARN, EnvConfig
+from infra.config import POWERTOOLS_LAYER_ARN, PROJECT, EnvConfig
 from infra.functions import function_log_group, python_function
 from infra.observability import Observability
 from infra.processing import INDEX_ATTRIBUTES, STATUS_INDEX, ProcessingPipeline
@@ -38,7 +38,7 @@ class IngestionStack(cdk.Stack):
     ) -> None:
         super().__init__(scope, id_, **kwargs)
         self.config = config
-        cdk.Tags.of(self).add("project", "aws-agentic-observability-lab")
+        cdk.Tags.of(self).add("project", PROJECT)
         cdk.Tags.of(self).add("environment", config.env_name)
 
         bucket = self._bucket()

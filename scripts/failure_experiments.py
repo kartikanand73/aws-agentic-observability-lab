@@ -1,4 +1,4 @@
-"""Ten controlled failures in the real dev environment.
+"""Twelve controlled failures in the real dev environment.
 
 uv run python -m scripts.deploy --fault-injection
 uv run python -m scripts.failure_experiments --evidence phase4.json
@@ -34,7 +34,11 @@ FAULTS = (
     "tool-failure",
     "invalid-response",
     "agent-outage",
+    "publish-outage",
+    "publish-rejected",
+    "publish-exhausted",
 )
+MAX_SENDS = 8
 MINUTE = 60
 
 
@@ -111,9 +115,20 @@ def main() -> None:
         ids = {"invalid-claim": upload("experiment", "08-invalid-missing-claim-id.json")}
         ids["duplicate-event"] = upload("experiment")
         for name in FAULTS:
-            ids[name] = upload(f"fault/{name}")
+            # The exhausted job has the same fault, but starts with one attempt left (below).
+            folder = "publish-outage" if name == "publish-exhausted" else name
+            ids[name] = upload(f"fault/{folder}")
+            time.sleep(1)  # each claim needs its own object version
         original = ids["duplicate-event"]
         wait("claims recorded", lambda: all(job(i) for i in ids.values()), 3)
+        # Real attempts would take hours, because each delay is longer than the last.
+        table.update_item(
+            Key={"job_id": ids["publish-exhausted"]},
+            UpdateExpression="SET dispatch_attempts = :n",
+            ConditionExpression="#s = :s",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":n": MAX_SENDS - 1, ":s": "INGESTED"},
+        )
         record = job(original)
         event = {
             "version": "0",
@@ -140,6 +155,10 @@ def main() -> None:
             lambda: all(status(ids[n]) == "COMPLETED" for n in early),
             30,
         )
+
+        refused = ("publish-rejected", "publish-exhausted")
+        wait("refused sends fail", lambda: all(status(ids[n]) == "FAILED" for n in refused), 10)
+        wait("publish-failures alarm", lambda: alarm_state("publish-failures") == "ALARM", 25)
 
         say("experiment 8: crash a worker, pause the dispatcher, and upload a claim it will miss")
         ids["worker-crash"] = crashed = upload("fault/worker-crash")
@@ -178,14 +197,14 @@ def main() -> None:
 
         watched = (
             "ingestion-dlq-not-empty", "processing-dlq-not-empty", "stale-jobs", "jobs-failed",
-            "dispatcher-not-running", "processor-errors", "agent-failures",
+            "dispatcher-not-running", "processor-errors", "agent-failures", "publish-failures",
         )  # fmt: skip
         wait("alarms return to OK", lambda: all(alarm_state(n) == "OK" for n in watched), 25)
         time.sleep(120)  # let the last notifications, logs and metrics arrive
         received = notifications()
 
     history = {}
-    for name in watched:
+    for name in (*watched, "end-to-end-latency", "processing-queue-age"):
         items = cloudwatch.describe_alarm_history(
             AlarmName=f"{prefix}-{name}",
             HistoryItemType="StateUpdate",
@@ -296,6 +315,27 @@ def main() -> None:
         completed("replay")
         and records["replay"].get("replay_of") == ids["agent-outage"]
         and records["agent-outage"]["status"] == "FAILED",
+    )
+    check(
+        "11 SQS refuses a message for good: job failed at once, no retries",
+        records["publish-rejected"].get("failure_code") == "publish_rejected"
+        and int(records["publish-rejected"]["dispatch_attempts"]) == 1,
+    )
+    check(
+        "12 last attempt used up: job failed with its own code",
+        records["publish-exhausted"].get("failure_code") == "dispatch_attempts_exhausted"
+        and int(records["publish-exhausted"]["dispatch_attempts"]) == MAX_SENDS,
+    )
+    sends = [e for e in timeline["publish-outage"] if e.get("event") == "publish_failed"]
+    delays = [int(e["retry_in_seconds"]) for e in sends if "retry_in_seconds" in e]
+    check(
+        "13 sends keep failing: job kept, delays grew, alarm fired",
+        records["publish-outage"]["status"] == "INGESTED"
+        and len(delays) >= 3
+        and delays[0] == 0
+        and max(delays) > 300
+        and fired("publish-failures"),
+        f"delays {delays} s",
     )
     check("every alarm that fired sent a notification", all(told(n) for n in watched if fired(n)))
     check("every alarm recovered and said so", all(told(n, "OK") for n in watched if fired(n)))

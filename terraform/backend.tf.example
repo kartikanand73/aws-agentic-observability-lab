@@ -1,0 +1,11 @@
+# Shared state with locking, in a bucket that this configuration does not manage.
+# Turn on versioning and encryption for that bucket: state holds resource IDs and settings.
+terraform {
+  backend "s3" {
+    bucket       = "your-terraform-state-bucket"
+    key          = "aws-agentic-observability-lab/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
+  }
+}

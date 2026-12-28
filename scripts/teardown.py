@@ -1,22 +1,31 @@
-"""Delete the stack and ALL of its data, including every object version.
+"""Delete the CDK environment and ALL of its data, including every object version.
 
-uv run python -m scripts.teardown
+uv run python -m scripts.teardown --env dev
+
+Export evidence first: uv run python -m scripts.export_evidence. For the Terraform version, use
+`scripts.tf destroy`. Shared account resources are never touched.
 """
 
 import contextlib
 import sys
 
 from scripts import build_agent
-from scripts._common import cdk, connect, outputs, parser, stack_name
+from scripts._common import ROOT, cdk, cdk_outputs, connect, parser, stack_name
+from scripts.verify_cleanup import report
 
 
 def main() -> None:
-    cli = parser("Delete the Phase 1 stack and its data")
+    cli = parser("Delete the CDK stack and its data")
     cli.add_argument("--confirm", help="stack name, for non-interactive use")
+    cli.add_argument("--no-evidence", action="store_true", help="go on without exported evidence")
     args = cli.parse_args()
     session, account = connect(args)
     name = stack_name(args.env)
-    values = outputs(session, args.env)
+    values = cdk_outputs(session, args.env)
+    if values is None:
+        sys.exit(f"There is no CDK stack named {name}")
+    if not args.no_evidence and not (ROOT / "evidence" / args.env / "jobs.json").exists():
+        sys.exit("No exported evidence. Run scripts.export_evidence first, or add --no-evidence")
 
     print("This permanently deletes:")
     for key, value in values.items():
@@ -34,7 +43,7 @@ def main() -> None:
     logs = session.client("logs")
     with contextlib.suppress(logs.exceptions.ResourceNotFoundException):
         logs.delete_log_group(logGroupName=values["AgentLogGroupName"])
-    print("Done. CDK bootstrap resources (CDKToolkit) are shared and were left in place.")
+    sys.exit(report(session, args.env))
 
 
 if __name__ == "__main__":

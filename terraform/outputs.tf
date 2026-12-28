@@ -1,0 +1,20 @@
+# The same names as the CDK stack outputs, so every script works with both.
+output "BucketName" { value = module.ingestion.bucket }
+output "QueueUrl" { value = module.ingestion.queue_url }
+output "DlqUrl" { value = module.ingestion.dlq_url }
+output "EventsDlqUrl" { value = module.ingestion.events_dlq_url }
+output "TableName" { value = module.ingestion.jobs_table }
+output "AuditTableName" { value = module.ingestion.history_table }
+output "FunctionName" { value = module.ingestion.function_name }
+output "LogGroupName" { value = module.ingestion.log_group }
+output "RuleName" { value = module.ingestion.rule_name }
+output "ProcessingQueueUrl" { value = module.processing.queue_url }
+output "ProcessingDlqUrl" { value = module.processing.dlq_url }
+output "DispatcherFunctionName" { value = module.processing.dispatcher_name }
+output "ProcessorFunctionName" { value = module.processing.processor_name }
+output "ScheduleName" { value = module.processing.schedule_name }
+output "AgentRuntimeArn" { value = local.uses_agent ? module.agentcore[0].runtime_arn : "" }
+output "AgentLogGroupName" { value = local.uses_agent ? module.agentcore[0].log_group : "" }
+output "AlertTopicArn" { value = module.observability.topic_arn }
+output "DashboardName" { value = module.observability.dashboard_name }
+output "ReconcilerFunctionName" { value = module.observability.reconciler_name }
